@@ -1,17 +1,56 @@
 # UniversityOS
 
-Academic platform for Angolan universities: a student portal (notas, pautas, horários, presenças, propinas, documentos), lecturer grade entry, and an academic office that validates and publishes pautas.
+Academic platform for Angolan universities. Students follow their grades, timetable, attendance, fees and documents; docentes enter grades; the Secretaria Académica registers students and validates and publishes pautas; the administration manages staff, permissions, the academic structure and university settings.
 
-Interface in Portuguese (Angola), amounts in Kwanza (Kz), dates as DD/MM/YYYY in Africa/Luanda time, phone numbers as +244.
+Everything is in Portuguese (Angola): amounts in Kwanza (Kz), dates as DD/MM/YYYY in Luanda time, phone numbers as +244, BI and NIF formats checked.
 
-## Run it
+## What we have so far
+
+| Area | Who uses it | What works | Where |
+|---|---|---|---|
+| Student portal | Estudante | Current-semester grades, all published grades and pautas, timetable and exam dates, attendance, fees with receipts, notifications, document requests, printable histórico académico, personal data | `/estudante` |
+| Grade entry | Docente | Enter avaliação contínua and exam grades for assigned disciplinas, submit the pauta, see what was returned and why | `/docente` |
+| Pauta review | Secretaria Académica | Validate, return with a reason, or publish submitted pautas; every change is audited | `/academico` |
+| Student registration | Secretaria Académica | Register one student or import a CSV spreadsheet; automatic student number, institutional email, turma enrolment and fees; printable registration slip with activation code | `/academico/estudantes` |
+| Account activation | Students and staff | First access with the code from the slip, BI and student number or email; the person chooses their own password | `/ativar` |
+| Fee plans | Secretaria, Tesouraria | Matrícula and monthly propina per course and academic year | `/academico/propinas` |
+| Grading regulation | Secretaria Académica | Scale, pass mark, weights, exam admission and exemption rules, rounding, with live preview | `/academico/regulamento` |
+| Staff accounts | Administrador | Create docentes, Secretaria, Tesouraria and administrators; change role; reissue access; suspend and reactivate | `/admin/utilizadores` |
+| Permissions and scope | Administrador | Fixed permissions per role, extra permissions per person, and limiting a person to one faculty or course | `/admin/permissoes`, each person's page |
+| Academic structure | Administrador | Faculties, departments, courses, curriculum, academic calendar, turmas, opening disciplinas and assigning docentes | `/admin/estrutura` |
+| University settings | Administrador | Identification, contacts, email domain, pauta visibility, payment reminders and late fees | `/admin/definicoes` |
+| Activity log | Administrador | Sign-ins and failed attempts, account and permission changes, registrations, structure and settings changes, every pauta step | `/admin/actividade` |
+| Payment reminders and late fees | Automatic | Notice N days before each due date; one late fee per late propina, from a start date | Student portal, `/api/tarefas/propinas` |
+
+Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees.
+
+## Not built yet
+
+These parts of the student portal show data from the demo seed, but no staff screen creates or updates it yet:
+
+- **Payments**: there is no Tesouraria screen to record a payment and no Multicaixa or bank integration, so propinas only change to *paga* in the seed. Receipts for seeded payments print correctly.
+- **Attendance**: no docente screen to record presenças.
+- **Timetable and exam dates**: no screen to create the horário or schedule frequências and exames.
+- **Document requests**: students can request a document, but no Secretaria screen processes the request or marks it ready.
+
+Also not built:
+
+- **Recurso and especial pautas**: the database supports them, but opening a turma's disciplinas creates only the época normal pauta.
+- **Grading rules per course or disciplina**: the engine supports them, but only the university-wide regulation has an editor.
+- **Email and SMS**: notifications appear only inside the portal.
+- **Self-service password reset**: a forgotten password is reset by the Secretaria (students) or the administrator (staff) issuing a new code.
+- **Several universities in one deployment**: the data is ready for it (see *Multi-university readiness*), but each deployment serves one.
+
+## Try it
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open http://localhost:3000. With no `DATABASE_URL`, the app runs an embedded PostgreSQL (PGlite) in `.data/pglite`, applies migrations, and seeds a fictional university ("Universidade Palanca") on first start. The sign-in page lists one-click demo accounts:
+Open http://localhost:3000. With no `DATABASE_URL`, the app runs an embedded PostgreSQL (PGlite) in `.data/pglite`, applies migrations, and seeds a fictional university, *Universidade Palanca*, on first start. New migrations are applied while `next dev` is running, without a restart.
+
+The sign-in page has one-click demo accounts:
 
 | Account | Email | Lands on |
 |---|---|---|
@@ -20,17 +59,69 @@ Open http://localhost:3000. With no `DATABASE_URL`, the app runs an embedded Pos
 | Área Académica | `academico@unipalanca.test` | `/academico` |
 | Administração | `admin@unipalanca.test` | `/admin` |
 
-A Tesouraria account (`tesouraria@unipalanca.test`, lands on `/academico/propinas`) is seeded too, without a button. All demo accounts share the password in `src/db/seed.ts` (`DEMO_PASSWORD`). Reset the demo data with `npm run db:reset` (stop the dev server first). If your `.data/pglite` was created before student registration existed, reset it once: migrations add the new tables, but the demo fee plans and first-year turmas come from the seed. The demo administrator is added to an existing demo database automatically.
+A Tesouraria account (`tesouraria@unipalanca.test`, lands on `/academico/propinas`) is seeded too, without a button. All demo accounts share the password in `src/db/seed.ts` (`DEMO_PASSWORD`).
 
-For production, set `DATABASE_URL` to a PostgreSQL database; migrations run on start and no demo data is seeded (`SEED_DEMO` only applies to the embedded database). Demo accounts are hidden on the sign-in page unless `DEMO_MODE=true`.
+To start again from fresh demo data, stop the dev server and run `npm run db:reset`; this deletes everything in `.data/pglite`. A database created before a feature existed gets its new tables and columns automatically, and the demo administrator is added automatically. Demo content added later (fee plans, first-year turmas, the payment reminder and late-fee settings) only arrives with a reset.
 
-## Scripts
+### A quick tour to check everything
 
-- `npm test`: unit tests (grading engine, registration rules, CSV parsing), plus integration tests for the grade workflow, student registration and activation, and administration (staff accounts, permissions, suspension, settings, activity log, academic structure), against an in-memory database
+1. **Docente**: open a pauta in *Por lançar*, enter the missing grades, change an existing grade (a reason is required), and submit.
+2. **Área Académica**: the pauta appears in *Por validar*. Return it with a reason, or validate and then publish it.
+3. **Estudante**: published grades appear in *Notas* and *Pautas*. In *Propinas*, a propina that is past its due date has a separate late fee, and one due within 10 days produces a reminder in *Notificações*. This needs fresh demo data, and which months are affected depends on today's date.
+4. **Área Académica → Estudantes**: register a student, print the slip, then sign out and activate the account at `/ativar` with the code. Try *Importar* with the downloadable template.
+5. **Administração**:
+   - create a staff account, then give a docente the extra permission to validate pautas;
+   - limit the Secretaria to *Faculdade de Ciências Económicas e Gestão*, then sign in as Área Académica: no pautas or students appear, and *Regulamento* is gone;
+   - suspend an account and try to sign in with it;
+   - in *Estrutura*, create a turma, open its disciplinas, and assign docentes;
+   - check that each of these steps appears in *Actividade*.
+
+## Configuration
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | PostgreSQL for production. Without it, the embedded PGlite database is used. |
+| `PGLITE_DIR` | Folder of the embedded database (default `.data/pglite`). |
+| `SEED_DEMO` | `false` stops the embedded database from being seeded. |
+| `DEMO_MODE` | `true` shows the demo accounts on the sign-in page in production. |
+| `DEFAULT_TENANT_SLUG` | Which university this deployment serves (default `palanca`). |
+| `PUBLIC_URL` | The portal's address, printed on activation slips. Defaults to the current request's address. |
+| `CRON_SECRET` | Enables the daily reminders and late-fee task at `/api/tarefas/propinas`. |
+
+In production, set `DATABASE_URL`; migrations run on start and no demo data is seeded. Schedule a daily call to `/api/tarefas/propinas` with `Authorization: Bearer $CRON_SECRET`.
+
+## Scripts and tests
+
+- `npm test`: 60 tests in 7 files, against an in-memory database seeded with the demo university:
+  - grading engine and its examples;
+  - registration rules and CSV parsing;
+  - the grade workflow, including notifications;
+  - registration and activation;
+  - administration: staff accounts, permissions, faculty/course scope, suspension, settings, activity log and academic structure;
+  - payment reminders and late fees;
+  - adding missing demo accounts to an existing demo database.
 - `npm run typecheck`, `npm run lint`, `npm run build`
 - `npm run db:generate`: create a migration after editing `src/db/schema.ts`
+- `npm run db:reset`: delete the local embedded database
 
-## How it is built
+## Project layout
+
+```
+src/app/estudante     student portal
+src/app/docente       grade entry
+src/app/academico     Secretaria Académica: pautas, students, fee plans, regulation
+src/app/admin         Administração
+src/app/ativar        account activation
+src/app/actions       server actions (forms)
+src/app/api/tarefas   scheduled tasks
+src/lib/dal           data layer: every query, permission and scope check
+src/lib/permissions.ts  roles and permissions
+src/lib/grading.ts    grading engine
+src/db                schema, connection, demo seed
+drizzle/              migrations
+```
+
+## How it works
 
 - **Next.js 16** (App Router, Cache Components). Pages render a static shell; per-user data streams in behind Suspense. Mutations are Server Actions.
 - **Drizzle ORM on PostgreSQL** (`src/db/schema.ts`, migrations in `drizzle/`).
