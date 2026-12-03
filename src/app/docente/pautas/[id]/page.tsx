@@ -1,0 +1,71 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { ArrowLeft } from "lucide-react";
+import { requireRole } from "@/lib/auth";
+import { getSheetDetail, WorkflowError } from "@/lib/dal/grade-workflow";
+import { Card, CardHeader, PageHeader } from "@/components/ui";
+import { AuditLog, WorkflowTrack } from "@/components/sheet-parts";
+import { RulesNote } from "@/components/grades-table";
+import { EPOCH_LABEL } from "@/lib/locale";
+import { GradeEntry } from "./grade-entry";
+
+export const metadata = { title: "Lançar notas" };
+
+export default async function LecturerSheetPage({ params }: PageProps<"/docente/pautas/[id]">) {
+  const viewer = await requireRole("lecturer");
+  const { id } = await params;
+  if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
+  const detail = await getSheetDetail(viewer, id).catch((e) => {
+    if (e instanceof WorkflowError) notFound();
+    throw e;
+  });
+  const { sheet, meta, roster, audit, scheme } = detail;
+  const editable = sheet.status === "rascunho" || sheet.status === "devolvida";
+  const rosterRows = roster.map((r) => ({
+    studentId: r.studentId,
+    number: r.number,
+    name: r.name,
+    continuous: r.grade?.continuous ?? null,
+    exam: r.grade?.exam ?? null,
+    examAbsent: r.grade?.examAbsent ?? false,
+  }));
+  // Remount the form whenever saved data changes on the server.
+  const version = roster.map((r) => `${r.grade?.continuous}:${r.grade?.exam}:${r.grade?.examAbsent}`).join("|") + sheet.status;
+
+  return (
+    <>
+      <Link href="/docente" className="mb-4 inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-2 hover:text-ink">
+        <ArrowLeft className="size-4" /> Pautas
+      </Link>
+      <PageHeader
+        eyebrow={`${meta.course} · ${meta.year} · ${meta.semester}`}
+        title={meta.discipline}
+        description={`Turma ${meta.classCode} · ${EPOCH_LABEL[sheet.epoch]} · ${roster.length} estudantes · ${scheme.name}`}
+      />
+      <div className="mb-4">
+        <WorkflowTrack status={sheet.status} />
+      </div>
+      {sheet.status === "devolvida" && sheet.returnReason && (
+        <div className="rise mb-4 rounded-[14px] border border-fail/20 bg-fail-soft px-4 py-3 text-[14px] text-fail">
+          <b>Devolvida pela área académica:</b> {sheet.returnReason}
+        </div>
+      )}
+      {!editable && (
+        <p className="mb-4 text-[14px] text-ink-2">
+          Esta pauta já foi submetida. Para corrigir uma nota, peça à área académica que a devolva.
+        </p>
+      )}
+      <Card className="overflow-hidden">
+        <GradeEntry key={version} sheetId={sheet.id} roster={rosterRows} rules={scheme.rules} editable={editable} />
+      </Card>
+      <RulesNote rules={scheme.rules} />
+
+      <Card className="mt-6">
+        <CardHeader title="Histórico de alterações" subtitle="Cada lançamento, alteração e mudança de estado fica registada." />
+        <div className="px-6 pb-6">
+          <AuditLog entries={audit} />
+        </div>
+      </Card>
+    </>
+  );
+}

@@ -1,0 +1,233 @@
+@import "tailwindcss";
+
+/*
+ * UniversityOS design tokens
+ * Light, quiet surfaces; one accent — "rio", the deep teal of the Kwanza river.
+ * Signature: the 0–20 grade ruler (régua de notas) in components/grade-ruler.tsx.
+ */
+@theme {
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-display-face), Georgia, serif;
+  --font-mono: var(--font-mono-face), ui-monospace, monospace;
+
+  --color-canvas: #f4f5f3;
+  --color-surface: #ffffff;
+  --color-sunken: #eef0ed;
+  --color-line: #e3e6e3;
+  --color-line-strong: #d2d6d2;
+
+  --color-ink: #15191e;
+  --color-ink-2: #4a525c;
+  --color-ink-3: #868e96;
+
+  --color-rio: #0e5e58;
+  --color-rio-deep: #0a4844;
+  --color-rio-soft: #e2eeeb;
+
+  --color-pass: #1d7448;
+  --color-pass-soft: #e5f1e9;
+  --color-fail: #b03a2e;
+  --color-fail-soft: #f8e8e5;
+  --color-warn: #93600a;
+  --color-warn-soft: #faf0dc;
+
+  --shadow-card: 0 1px 2px rgb(16 24 32 / 0.04), 0 6px 20px -12px rgb(16 24 32 / 0.12);
+  --shadow-float: 0 1px 2px rgb(16 24 32 / 0.06), 0 16px 40px -16px rgb(16 24 32 / 0.25);
+
+  --radius-card: 14px;
+
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-feature-settings: "ss01", "cv11";
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: var(--color-rio-soft);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-rio);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .card {
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+  }
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-ink-3);
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    height: 2.5rem;
+    padding: 0 1rem;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    transition:
+      background-color 160ms var(--ease-out-soft),
+      box-shadow 160ms var(--ease-out-soft),
+      transform 120ms var(--ease-out-soft);
+    white-space: nowrap;
+  }
+  .btn:active {
+    transform: scale(0.98);
+  }
+  .btn:disabled {
+    opacity: 0.5;
+    pointer-events: none;
+  }
+  .btn-primary {
+    background: var(--color-rio);
+    color: white;
+  }
+  .btn-primary:hover {
+    background: var(--color-rio-deep);
+  }
+  .btn-quiet {
+    background: var(--color-surface);
+    color: var(--color-ink);
+    border: 1px solid var(--color-line-strong);
+  }
+  .btn-quiet:hover {
+    background: var(--color-sunken);
+  }
+  .btn-danger {
+    background: var(--color-surface);
+    color: var(--color-fail);
+    border: 1px solid color-mix(in oklab, var(--color-fail) 35%, white);
+  }
+  .btn-danger:hover {
+    background: var(--color-fail-soft);
+  }
+  .field {
+    height: 2.5rem;
+    width: 100%;
+    border-radius: 10px;
+    border: 1px solid var(--color-line-strong);
+    background: var(--color-surface);
+    padding: 0 0.75rem;
+    font-size: 15px;
+    transition: border-color 160ms, box-shadow 160ms;
+  }
+  .field:focus {
+    outline: none;
+    border-color: var(--color-rio);
+    box-shadow: 0 0 0 3px var(--color-rio-soft);
+  }
+  .table-academic {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 14px;
+  }
+  .table-academic th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-ink-3);
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--color-line);
+    background: var(--color-surface);
+    white-space: nowrap;
+  }
+  .table-academic td {
+    padding: 0.875rem 1rem;
+    border-bottom: 1px solid var(--color-line);
+    vertical-align: middle;
+  }
+  .table-academic tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .table-academic tbody tr {
+    transition: background-color 120ms;
+  }
+  .table-academic tbody tr:hover {
+    background: color-mix(in oklab, var(--color-canvas) 60%, white);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes ruler-fill {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.rise {
+  animation: rise 420ms var(--ease-out-soft) both;
+}
+.ruler-fill {
+  transform-origin: left center;
+  animation: ruler-fill 700ms var(--ease-out-soft) both;
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--color-sunken) 25%, #f7f8f6 50%, var(--color-sunken) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+  border-radius: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise,
+  .ruler-fill,
+  .skeleton {
+    animation: none;
+  }
+  * {
+    transition-duration: 0ms !important;
+  }
+}
+
+@media print {
+  body {
+    background: white;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .card {
+    box-shadow: none;
+    border: 0;
+  }
+}

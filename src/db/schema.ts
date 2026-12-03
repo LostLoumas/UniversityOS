@@ -1,0 +1,672 @@
+/**
+ * UniversityOS — tenant-aware schema.
+ *
+ * Every institutional table carries `tenant_id` (the university). All reads and
+ * writes go through the data-access layer in `src/lib/dal`, which always scopes
+ * queries by the tenant of the signed-in user. Composite indexes start with
+ * `tenant_id` so a future move to per-tenant Row-Level Security or sharding does
+ * not need a schema rewrite.
+ */
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  boolean,
+  date,
+  index,
+
+  jsonb,
+  numeric,
+  pgEnum,
+  pgTable,
+  smallint,
+  text,
+  time,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+const id = () => uuid("id").primaryKey().defaultRandom();
+const createdAt = () =>
+  timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
+const tenantId = () =>
+  uuid("tenant_id")
+    .notNull()
+    .references(() => institutions.id, { onDelete: "cascade" });
+const grade = (name: string) =>
+  numeric(name, { precision: 5, scale: 2, mode: "number" });
+
+/* ─────────────────────────── Enums ─────────────────────────── */
+
+export const userRole = pgEnum("user_role", [
+  "student",
+  "lecturer",
+  "academic_admin", // Secretaria / Direcção Académica: valida e publica pautas
+  "finance", // Tesouraria
+  "institution_admin",
+]);
+
+export const studyRegime = pgEnum("study_regime", [
+  "regular", // Diurno
+  "pos_laboral",
+  "fim_de_semana",
+]);
+
+export const enrollmentStatus = pgEnum("enrollment_status", [
+  "matriculado",
+  "inscrito",
+  "suspenso",
+  "anulado",
+  "concluido",
+]);
+
+export const assessmentEpoch = pgEnum("assessment_epoch", [
+  "normal",
+  "recurso",
+  "especial",
+]);
+
+/** Ciclo de vida de uma pauta. Students only ever see `publicada`. */
+export const gradeSheetStatus = pgEnum("grade_sheet_status", [
+  "rascunho", // docente a lançar notas
+  "submetida", // enviada para validação
+  "validada", // validada pela área académica
+  "publicada", // visível aos estudantes
+  "devolvida", // devolvida ao docente para correcção
+]);
+
+export const gradeResult = pgEnum("grade_result", [
+  "pendente",
+  "aprovado",
+  "reprovado",
+  "dispensado",
+  "excluido", // não admitido a exame
+  "faltou",
+]);
+
+export const invoiceKind = pgEnum("invoice_kind", [
+  "propina",
+  "matricula",
+  "inscricao",
+  "emolumento",
+  "multa",
+]);
+
+export const invoiceStatus = pgEnum("invoice_status", [
+  "pendente",
+  "parcial",
+  "paga",
+  "anulada",
+]);
+
+export const paymentMethod = pgEnum("payment_method", [
+  "multicaixa_express",
+  "referencia_multicaixa",
+  "transferencia",
+  "tpa",
+  "numerario",
+]);
+
+export const attendanceStatus = pgEnum("attendance_status", [
+  "presente",
+  "falta",
+  "justificada",
+]);
+
+export const documentStatus = pgEnum("document_status", [
+  "solicitado",
+  "em_processamento",
+  "disponivel",
+]);
+
+/* ─────────────────────────── Tenant ─────────────────────────── */
+
+export type InstitutionSettings = {
+  /** How classmates appear on a published pauta. */
+  pautaVisibility: "nome" | "numero" | "apenas_proprio";
+  /** Days before due date when a payment reminder is sent. */
+  paymentReminderDays: number;
+  /** Late fee in percent applied after the due date (informational). */
+  lateFeePercent: number;
+};
+
+export const institutions = pgTable("institutions", {
+  id: id(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  shortName: text("short_name").notNull(),
+  nif: text("nif"),
+  email: text("email"),
+  phone: text("phone"),
+  website: text("website"),
+  province: text("province"),
+  municipality: text("municipality"),
+  address: text("address"),
+  locale: text("locale").notNull().default("pt-AO"),
+  currency: text("currency").notNull().default("AOA"),
+  timezone: text("timezone").notNull().default("Africa/Luanda"),
+  settings: jsonb("settings")
+    .$type<InstitutionSettings>()
+    .notNull()
+    .default(
+      sql`'{"pautaVisibility":"numero","paymentReminderDays":5,"lateFeePercent":10}'::jsonb`,
+    ),
+  createdAt: createdAt(),
+});
+
+/**
+ * Regulamento de avaliação. Each university (and optionally each course or
+ * discipline) defines its own scale, pass mark, weights and admission rules.
+ */
+export const gradingSchemes = pgTable(
+  "grading_schemes",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    name: text("name").notNull(),
+    scaleMin: grade("scale_min").notNull().default(0),
+    scaleMax: grade("scale_max").notNull().default(20),
+    passMark: grade("pass_mark").notNull().default(10),
+    /** Percent weight of avaliação contínua in the final grade. */
+    continuousWeight: smallint("continuous_weight").notNull().default(50),
+    /** Percent weight of the exam in the final grade. */
+    examWeight: smallint("exam_weight").notNull().default(50),
+    /** Minimum continuous grade to sit the exam. Null = always admitted. */
+    examAdmissionMin: grade("exam_admission_min"),
+    /** Continuous grade that exempts from exam (dispensa). Null = no exemption. */
+    exemptionMin: grade("exemption_min"),
+    /** Minimum exam grade required to pass regardless of average. */
+    examMin: grade("exam_min"),
+    rounding: text("rounding")
+      .$type<"half_up" | "floor" | "none">()
+      .notNull()
+      .default("half_up"),
+    decimals: smallint("decimals").notNull().default(0),
+    isDefault: boolean("is_default").notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [index("grading_schemes_tenant_idx").on(t.tenantId)],
+);
+
+/* ─────────────────────── Academic structure ─────────────────────── */
+
+export const faculties = pgTable(
+  "faculties",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("faculties_tenant_code_uq").on(t.tenantId, t.code)],
+);
+
+export const departments = pgTable(
+  "departments",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    facultyId: uuid("faculty_id")
+      .notNull()
+      .references(() => faculties.id),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("departments_tenant_code_uq").on(t.tenantId, t.code)],
+);
+
+export const courses = pgTable(
+  "courses",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    departmentId: uuid("department_id")
+      .notNull()
+      .references(() => departments.id),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    degree: text("degree").notNull().default("Licenciatura"),
+    durationYears: smallint("duration_years").notNull().default(4),
+    gradingSchemeId: uuid("grading_scheme_id").references(
+      () => gradingSchemes.id,
+    ),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("courses_tenant_code_uq").on(t.tenantId, t.code)],
+);
+
+export const academicYears = pgTable(
+  "academic_years",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    label: text("label").notNull(), // "2026/2027"
+    startsOn: date("starts_on").notNull(),
+    endsOn: date("ends_on").notNull(),
+    isCurrent: boolean("is_current").notNull().default(false),
+  },
+  (t) => [uniqueIndex("academic_years_tenant_label_uq").on(t.tenantId, t.label)],
+);
+
+export const semesters = pgTable(
+  "semesters",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    academicYearId: uuid("academic_year_id")
+      .notNull()
+      .references(() => academicYears.id),
+    number: smallint("number").notNull(),
+    label: text("label").notNull(), // "1.º Semestre"
+    startsOn: date("starts_on").notNull(),
+    endsOn: date("ends_on").notNull(),
+    isCurrent: boolean("is_current").notNull().default(false),
+  },
+  (t) => [index("semesters_tenant_idx").on(t.tenantId, t.academicYearId)],
+);
+
+/** Plano curricular: a disciplina as defined in the course curriculum. */
+export const disciplines = pgTable(
+  "disciplines",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    courseId: uuid("course_id")
+      .notNull()
+      .references(() => courses.id),
+    code: text("code").notNull(),
+    name: text("name").notNull(),
+    yearOfStudy: smallint("year_of_study").notNull(),
+    semesterNumber: smallint("semester_number").notNull(),
+    credits: smallint("credits").notNull().default(6),
+    workloadHours: smallint("workload_hours").notNull().default(60),
+    gradingSchemeId: uuid("grading_scheme_id").references(
+      () => gradingSchemes.id,
+    ),
+  },
+  (t) => [uniqueIndex("disciplines_tenant_code_uq").on(t.tenantId, t.code)],
+);
+
+/** Turma: a cohort of students of one course, year and regime. */
+export const classGroups = pgTable(
+  "class_groups",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    courseId: uuid("course_id")
+      .notNull()
+      .references(() => courses.id),
+    academicYearId: uuid("academic_year_id")
+      .notNull()
+      .references(() => academicYears.id),
+    yearOfStudy: smallint("year_of_study").notNull(),
+    code: text("code").notNull(), // "EI2-M1"
+    regime: studyRegime("regime").notNull().default("regular"),
+    shift: text("shift").$type<"manha" | "tarde" | "noite">().notNull(),
+  },
+  (t) => [index("class_groups_tenant_idx").on(t.tenantId, t.academicYearId)],
+);
+
+/* ─────────────────────────── People ─────────────────────────── */
+
+export const users = pgTable(
+  "users",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    email: text("email").notNull(),
+    passwordHash: text("password_hash").notNull(),
+    fullName: text("full_name").notNull(),
+    role: userRole("role").notNull(),
+    phone: text("phone"), // E.164, +244…
+    /** Bilhete de Identidade, e.g. 006543210LA041 */
+    biNumber: text("bi_number"),
+    nif: text("nif"),
+    birthDate: date("birth_date"),
+    gender: text("gender").$type<"M" | "F">(),
+    province: text("province"),
+    municipality: text("municipality"),
+    neighbourhood: text("neighbourhood"), // Bairro / Comuna
+    street: text("street"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("users_tenant_email_uq").on(t.tenantId, t.email)],
+);
+
+export const students = pgTable(
+  "students",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    studentNumber: text("student_number").notNull(),
+    courseId: uuid("course_id")
+      .notNull()
+      .references(() => courses.id),
+    classGroupId: uuid("class_group_id").references(() => classGroups.id),
+    currentYearOfStudy: smallint("current_year_of_study").notNull(),
+    regime: studyRegime("regime").notNull().default("regular"),
+    status: enrollmentStatus("status").notNull().default("matriculado"),
+    admissionYear: smallint("admission_year").notNull(),
+  },
+  (t) => [
+    uniqueIndex("students_tenant_number_uq").on(t.tenantId, t.studentNumber),
+    uniqueIndex("students_user_uq").on(t.userId),
+  ],
+);
+
+export const lecturers = pgTable(
+  "lecturers",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    staffNumber: text("staff_number").notNull(),
+    departmentId: uuid("department_id").references(() => departments.id),
+    academicTitle: text("academic_title"), // "Prof. Doutor", "Mestre"
+  },
+  (t) => [uniqueIndex("lecturers_user_uq").on(t.userId)],
+);
+
+/** Matrícula anual. */
+export const enrollments = pgTable(
+  "enrollments",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    academicYearId: uuid("academic_year_id")
+      .notNull()
+      .references(() => academicYears.id),
+    yearOfStudy: smallint("year_of_study").notNull(),
+    status: enrollmentStatus("status").notNull().default("matriculado"),
+    enrolledAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("enrollments_student_year_uq").on(
+      t.studentId,
+      t.academicYearId,
+    ),
+  ],
+);
+
+/* ─────────────────── Teaching & assessment ─────────────────── */
+
+/** A disciplina taught to one turma in one semester by one docente. */
+export const offerings = pgTable(
+  "offerings",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    disciplineId: uuid("discipline_id")
+      .notNull()
+      .references(() => disciplines.id),
+    semesterId: uuid("semester_id")
+      .notNull()
+      .references(() => semesters.id),
+    classGroupId: uuid("class_group_id")
+      .notNull()
+      .references(() => classGroups.id),
+    lecturerId: uuid("lecturer_id").references(() => lecturers.id),
+  },
+  (t) => [index("offerings_tenant_idx").on(t.tenantId, t.semesterId)],
+);
+
+/** Inscrição do estudante numa disciplina. */
+export const offeringEnrollments = pgTable(
+  "offering_enrollments",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    offeringId: uuid("offering_id")
+      .notNull()
+      .references(() => offerings.id),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+  },
+  (t) => [
+    uniqueIndex("offering_enrollments_uq").on(t.offeringId, t.studentId),
+  ],
+);
+
+/** Pauta: one assessment sheet per offering and epoch. */
+export const gradeSheets = pgTable(
+  "grade_sheets",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    offeringId: uuid("offering_id")
+      .notNull()
+      .references(() => offerings.id),
+    epoch: assessmentEpoch("epoch").notNull().default("normal"),
+    status: gradeSheetStatus("status").notNull().default("rascunho"),
+    /** Snapshot of the rules used when the sheet was validated. */
+    gradingSchemeId: uuid("grading_scheme_id").references(
+      () => gradingSchemes.id,
+    ),
+    submittedBy: uuid("submitted_by").references(() => users.id),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    validatedBy: uuid("validated_by").references(() => users.id),
+    validatedAt: timestamp("validated_at", { withTimezone: true }),
+    publishedBy: uuid("published_by").references(() => users.id),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    returnReason: text("return_reason"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("grade_sheets_offering_epoch_uq").on(t.offeringId, t.epoch),
+    index("grade_sheets_tenant_status_idx").on(t.tenantId, t.status),
+  ],
+);
+
+export const grades = pgTable(
+  "grades",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    gradeSheetId: uuid("grade_sheet_id")
+      .notNull()
+      .references(() => gradeSheets.id),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    continuous: grade("continuous"),
+    exam: grade("exam"),
+    examAbsent: boolean("exam_absent").notNull().default(false),
+    final: grade("final"),
+    result: gradeResult("result").notNull().default("pendente"),
+    updatedBy: uuid("updated_by").references(() => users.id),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("grades_sheet_student_uq").on(t.gradeSheetId, t.studentId),
+    index("grades_tenant_student_idx").on(t.tenantId, t.studentId),
+  ],
+);
+
+/** Immutable trail of every grade edit and every workflow transition. */
+export const gradeAuditLog = pgTable(
+  "grade_audit_log",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    gradeSheetId: uuid("grade_sheet_id")
+      .notNull()
+      .references(() => gradeSheets.id),
+    gradeId: uuid("grade_id").references(() => grades.id),
+    action: text("action")
+      .$type<
+        "lancamento" | "alteracao" | "submissao" | "validacao" | "publicacao" | "devolucao"
+      >()
+      .notNull(),
+    field: text("field"),
+    oldValue: text("old_value"),
+    newValue: text("new_value"),
+    reason: text("reason"),
+    actorUserId: uuid("actor_user_id")
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [index("grade_audit_sheet_idx").on(t.tenantId, t.gradeSheetId)],
+);
+
+export const examSessions = pgTable(
+  "exam_sessions",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    offeringId: uuid("offering_id")
+      .notNull()
+      .references(() => offerings.id),
+    epoch: assessmentEpoch("epoch").notNull().default("normal"),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    durationMinutes: smallint("duration_minutes").notNull().default(120),
+    room: text("room"),
+  },
+  (t) => [index("exam_sessions_tenant_idx").on(t.tenantId, t.startsAt)],
+);
+
+export const scheduleEntries = pgTable(
+  "schedule_entries",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    offeringId: uuid("offering_id")
+      .notNull()
+      .references(() => offerings.id),
+    weekday: smallint("weekday").notNull(), // 1 = segunda … 6 = sábado
+    startsAt: time("starts_at").notNull(),
+    endsAt: time("ends_at").notNull(),
+    room: text("room"),
+    kind: text("kind").$type<"teorica" | "pratica">().notNull(),
+  },
+  (t) => [index("schedule_tenant_idx").on(t.tenantId, t.offeringId)],
+);
+
+export const attendanceRecords = pgTable(
+  "attendance_records",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    offeringId: uuid("offering_id")
+      .notNull()
+      .references(() => offerings.id),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    sessionDate: date("session_date").notNull(),
+    status: attendanceStatus("status").notNull(),
+  },
+  (t) => [index("attendance_tenant_student_idx").on(t.tenantId, t.studentId)],
+);
+
+/* ─────────────────────────── Finance ─────────────────────────── */
+
+/** All money is stored in cêntimos de Kwanza (1 Kz = 100 cêntimos). */
+export const invoices = pgTable(
+  "invoices",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    academicYearId: uuid("academic_year_id").references(() => academicYears.id),
+    kind: invoiceKind("kind").notNull(),
+    description: text("description").notNull(),
+    reference: text("reference").notNull(), // referência de pagamento
+    amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
+    dueDate: date("due_date").notNull(),
+    status: invoiceStatus("status").notNull().default("pendente"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("invoices_tenant_student_idx").on(t.tenantId, t.studentId)],
+);
+
+export const payments = pgTable(
+  "payments",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id),
+    amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
+    method: paymentMethod("method").notNull(),
+    transactionRef: text("transaction_ref"),
+    receiptNumber: text("receipt_number").notNull(),
+    paidAt: timestamp("paid_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index("payments_tenant_student_idx").on(t.tenantId, t.studentId),
+    uniqueIndex("payments_tenant_receipt_uq").on(t.tenantId, t.receiptNumber),
+  ],
+);
+
+/* ─────────────────── Notifications & documents ─────────────────── */
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    kind: text("kind")
+      .$type<"notas" | "financeiro" | "academico" | "documentos">()
+      .notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    href: text("href"),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("notifications_user_idx").on(t.tenantId, t.userId)],
+);
+
+export const academicDocuments = pgTable(
+  "academic_documents",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    kind: text("kind")
+      .$type<
+        "declaracao_matricula" | "declaracao_frequencia" | "certificado_notas" | "historico"
+      >()
+      .notNull(),
+    title: text("title").notNull(),
+    status: documentStatus("status").notNull().default("solicitado"),
+    requestedAt: createdAt(),
+    issuedAt: timestamp("issued_at", { withTimezone: true }),
+  },
+  (t) => [index("documents_tenant_student_idx").on(t.tenantId, t.studentId)],
+);
+
+export const sessions = pgTable("sessions", {
+  id: text("id").primaryKey(), // random token hash
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  tenantId: tenantId(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: createdAt(),
+});

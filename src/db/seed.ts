@@ -1,0 +1,463 @@
+/**
+ * Demo data for a fictional university ("Universidade Palanca", Luanda).
+ * All names, numbers and amounts are invented for demonstration.
+ */
+import type { DB } from "./index";
+import * as s from "./schema";
+import { hashPassword } from "@/lib/password";
+import { computeOutcome, DEFAULT_RULES } from "@/lib/grading";
+
+export const DEMO_PASSWORD = "palanca2026";
+export const DEMO_ACCOUNTS = [
+  { email: "estudante@unipalanca.test", label: "Estudante", name: "Edvânia Sebastião" },
+  { email: "docente@unipalanca.test", label: "Docente", name: "Prof. Mateus Kiala" },
+  { email: "academico@unipalanca.test", label: "Área Académica", name: "Dra. Teresa Neto" },
+] as const;
+
+/** Small deterministic PRNG so the demo looks the same on every machine. */
+function rng(seed: number) {
+  return () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+}
+
+export async function seed(db: DB) {
+  const rand = rng(244);
+  const pick = (min: number, max: number) => Math.round(min + rand() * (max - min));
+  const password = await hashPassword(DEMO_PASSWORD);
+
+  const [inst] = await db
+    .insert(s.institutions)
+    .values({
+      slug: "palanca",
+      name: "Universidade Palanca",
+      shortName: "UniPalanca",
+      nif: "5417000000",
+      email: "secretaria@unipalanca.test",
+      phone: "+244222000000",
+      province: "Luanda",
+      municipality: "Talatona",
+      address: "Via S8, Talatona",
+    })
+    .returning();
+  const tenantId = inst.id;
+
+  const [scheme] = await db
+    .insert(s.gradingSchemes)
+    .values({ tenantId, name: "Regulamento geral de avaliação", ...DEFAULT_RULES, isDefault: true })
+    .returning();
+
+  /* Structure */
+  const [fe, fceg] = await db
+    .insert(s.faculties)
+    .values([
+      { tenantId, code: "FE", name: "Faculdade de Engenharia" },
+      { tenantId, code: "FCEG", name: "Faculdade de Ciências Económicas e Gestão" },
+    ])
+    .returning();
+  const [dei, dma] = await db
+    .insert(s.departments)
+    .values([
+      { tenantId, facultyId: fe.id, code: "DEI", name: "Departamento de Engenharia Informática" },
+      { tenantId, facultyId: fe.id, code: "DMA", name: "Departamento de Matemática Aplicada" },
+      { tenantId, facultyId: fceg.id, code: "DGE", name: "Departamento de Gestão" },
+    ])
+    .returning();
+  const [ei] = await db
+    .insert(s.courses)
+    .values({ tenantId, departmentId: dei.id, code: "EI", name: "Engenharia Informática", durationYears: 5 })
+    .returning();
+
+  const [ay25, ay26] = await db
+    .insert(s.academicYears)
+    .values([
+      { tenantId, label: "2025/2026", startsOn: "2025-10-06", endsOn: "2026-07-31" },
+      { tenantId, label: "2026/2027", startsOn: "2026-10-05", endsOn: "2027-07-30", isCurrent: true },
+    ])
+    .returning();
+  const [s25a, s25b, s26a] = await db
+    .insert(s.semesters)
+    .values([
+      { tenantId, academicYearId: ay25.id, number: 1, label: "1.º Semestre", startsOn: "2025-10-06", endsOn: "2026-02-27" },
+      { tenantId, academicYearId: ay25.id, number: 2, label: "2.º Semestre", startsOn: "2026-03-09", endsOn: "2026-07-31" },
+      { tenantId, academicYearId: ay26.id, number: 1, label: "1.º Semestre", startsOn: "2026-10-05", endsOn: "2027-02-26", isCurrent: true },
+      { tenantId, academicYearId: ay26.id, number: 2, label: "2.º Semestre", startsOn: "2027-03-08", endsOn: "2027-07-30" },
+    ])
+    .returning();
+
+  const curriculum: [code: string, name: string, year: number, sem: number, credits: number][] = [
+    ["EI101", "Matemática", 1, 1, 6],
+    ["EI102", "Programação", 1, 1, 6],
+    ["EI103", "Álgebra Linear", 1, 1, 5],
+    ["EI104", "Introdução à Engenharia Informática", 1, 1, 4],
+    ["EI105", "Inglês Técnico I", 1, 1, 3],
+    ["EI106", "Estatística", 1, 2, 5],
+    ["EI107", "Programação Orientada a Objectos", 1, 2, 6],
+    ["EI108", "Arquitectura de Computadores", 1, 2, 6],
+    ["EI109", "Física Geral", 1, 2, 5],
+    ["EI110", "Inglês Técnico II", 1, 2, 3],
+    ["EI201", "Estruturas de Dados e Algoritmos", 2, 1, 6],
+    ["EI202", "Bases de Dados I", 2, 1, 6],
+    ["EI203", "Sistemas Operativos", 2, 1, 6],
+    ["EI204", "Matemática Discreta", 2, 1, 5],
+    ["EI205", "Métodos Numéricos", 2, 1, 5],
+    ["EI206", "Redes de Computadores", 2, 2, 6],
+    ["EI207", "Engenharia de Software I", 2, 2, 6],
+    ["EI208", "Bases de Dados II", 2, 2, 6],
+    ["EI209", "Probabilidades", 2, 2, 5],
+    ["EI210", "Programação Web", 2, 2, 5],
+  ];
+  const disciplines = await db
+    .insert(s.disciplines)
+    .values(
+      curriculum.map(([code, name, yearOfStudy, semesterNumber, credits]) => ({
+        tenantId,
+        courseId: ei.id,
+        code,
+        name,
+        yearOfStudy,
+        semesterNumber,
+        credits,
+        workloadHours: credits * 12,
+      })),
+    )
+    .returning();
+  const disc = (code: string) => disciplines.find((d) => d.code === code)!;
+
+  const [cg25, cg26] = await db
+    .insert(s.classGroups)
+    .values([
+      { tenantId, courseId: ei.id, academicYearId: ay25.id, yearOfStudy: 1, code: "EI1-M1", shift: "manha" },
+      { tenantId, courseId: ei.id, academicYearId: ay26.id, yearOfStudy: 2, code: "EI2-M1", shift: "manha" },
+    ])
+    .returning();
+
+  /* People */
+  const staff = await db
+    .insert(s.users)
+    .values([
+      { tenantId, email: "docente@unipalanca.test", fullName: "Mateus Kiala", role: "lecturer", phone: "+244923100200", passwordHash: password },
+      { tenantId, email: "isabel.cassoma@unipalanca.test", fullName: "Isabel Cassoma", role: "lecturer", phone: "+244923100201", passwordHash: password },
+      { tenantId, email: "joaquim.lutonda@unipalanca.test", fullName: "Joaquim Lutonda", role: "lecturer", phone: "+244923100202", passwordHash: password },
+      { tenantId, email: "academico@unipalanca.test", fullName: "Teresa Neto", role: "academic_admin", phone: "+244923100300", passwordHash: password },
+      { tenantId, email: "tesouraria@unipalanca.test", fullName: "Nelson Capita", role: "finance", phone: "+244923100400", passwordHash: password },
+    ])
+    .returning();
+  const lecturers = await db
+    .insert(s.lecturers)
+    .values([
+      { tenantId, userId: staff[0].id, staffNumber: "D0142", departmentId: dei.id, academicTitle: "Prof. Doutor" },
+      { tenantId, userId: staff[1].id, staffNumber: "D0087", departmentId: dma.id, academicTitle: "Mestre" },
+      { tenantId, userId: staff[2].id, staffNumber: "D0113", departmentId: dei.id, academicTitle: "Prof. Doutor" },
+    ])
+    .returning();
+  const [kiala, cassoma, lutonda] = lecturers;
+
+  const studentPeople = [
+    ["Edvânia Manuel Sebastião", "estudante@unipalanca.test", "F", "Kilamba Kiaxi", "Golfe 2"],
+    ["Adilson Tomás Cabral", "adilson.cabral@unipalanca.test", "M", "Viana", "Zango 3"],
+    ["Beatriz Lemos Quintas", "beatriz.quintas@unipalanca.test", "F", "Belas", "Benfica"],
+    ["Celso Nzinga Mbala", "celso.mbala@unipalanca.test", "M", "Cazenga", "Hoji ya Henda"],
+    ["Délcia Afonso Pedro", "delcia.pedro@unipalanca.test", "F", "Talatona", "Camama"],
+    ["Elias Bumba Ngola", "elias.ngola@unipalanca.test", "M", "Luanda", "Maianga"],
+    ["Fátima Chilombo Sapalo", "fatima.sapalo@unipalanca.test", "F", "Cacuaco", "Kicolo"],
+    ["Gervásio Mendes Kapinga", "gervasio.kapinga@unipalanca.test", "M", "Luanda", "Rangel"],
+    ["Helena Tchissola Cambuta", "helena.cambuta@unipalanca.test", "F", "Belas", "Futungo"],
+    ["Ivandro Ndala Fernandes", "ivandro.fernandes@unipalanca.test", "M", "Viana", "Vila de Viana"],
+    ["Júlia Massoxi Bento", "julia.bento@unipalanca.test", "F", "Kilamba Kiaxi", "Palanca"],
+    ["Kelson António Dias", "kelson.dias@unipalanca.test", "M", "Talatona", "Morro Bento"],
+  ] as const;
+  const studentUsers = await db
+    .insert(s.users)
+    .values(
+      studentPeople.map(([fullName, email, gender, municipality, neighbourhood], i) => ({
+        tenantId,
+        email,
+        fullName,
+        role: "student" as const,
+        gender,
+        phone: `+2449${String(23400100 + i * 731).padStart(8, "0")}`,
+        biNumber: `00${String(4512300 + i * 977).padStart(7, "0")}LA0${String(30 + i).padStart(2, "0")}`,
+        birthDate: `${2004 + (i % 3)}-0${(i % 9) + 1}-1${i % 9}`,
+        province: "Luanda",
+        municipality,
+        neighbourhood,
+        street: i === 0 ? "Rua 12, Casa 34" : null,
+        passwordHash: password,
+      })),
+    )
+    .returning();
+  const students = await db
+    .insert(s.students)
+    .values(
+      studentUsers.map((u, i) => ({
+        tenantId,
+        userId: u.id,
+        studentNumber: `2025${String(147 + i * 13).padStart(4, "0")}`,
+        courseId: ei.id,
+        classGroupId: cg26.id,
+        currentYearOfStudy: 2,
+        regime: "regular" as const,
+        status: "matriculado" as const,
+        admissionYear: 2025,
+      })),
+    )
+    .returning();
+  const me = students[0];
+
+  await db.insert(s.enrollments).values(
+    students.flatMap((st) => [
+      { tenantId, studentId: st.id, academicYearId: ay25.id, yearOfStudy: 1, status: "concluido" as const },
+      { tenantId, studentId: st.id, academicYearId: ay26.id, yearOfStudy: 2, status: "matriculado" as const },
+    ]),
+  );
+
+  /* Offerings */
+  const offeringPlan: [code: string, semesterId: string, classGroupId: string, lecturerId: string][] = [
+    ...["EI101", "EI102", "EI103", "EI104", "EI105"].map(
+      (c, i) => [c, s25a.id, cg25.id, lecturers[i % 3].id] as [string, string, string, string],
+    ),
+    ...["EI106", "EI107", "EI108", "EI109", "EI110"].map(
+      (c, i) => [c, s25b.id, cg25.id, lecturers[(i + 1) % 3].id] as [string, string, string, string],
+    ),
+    ["EI201", s26a.id, cg26.id, lutonda.id],
+    ["EI202", s26a.id, cg26.id, kiala.id],
+    ["EI203", s26a.id, cg26.id, kiala.id],
+    ["EI204", s26a.id, cg26.id, kiala.id],
+    ["EI205", s26a.id, cg26.id, cassoma.id],
+  ];
+  const offerings = await db
+    .insert(s.offerings)
+    .values(
+      offeringPlan.map(([code, semesterId, classGroupId, lecturerId]) => ({
+        tenantId,
+        disciplineId: disc(code).id,
+        semesterId,
+        classGroupId,
+        lecturerId,
+      })),
+    )
+    .returning();
+  const offeringByCode = new Map(offeringPlan.map(([code], i) => [code, offerings[i]]));
+
+  await db.insert(s.offeringEnrollments).values(
+    offerings.flatMap((o) => students.map((st) => ({ tenantId, offeringId: o.id, studentId: st.id }))),
+  );
+
+  /* Grades: pautas in every stage of the workflow */
+  const academic = staff[3];
+  const myGrades: Record<string, [number, number]> = {
+    EI101: [14, 15], // Matemática → 15 Aprovado
+    EI102: [16, 13], // Programação → 15 Aprovado
+    EI103: [12, 11],
+    EI104: [15, 16],
+    EI105: [13, 14],
+    EI106: [9, 8], // Estatística → 9 Reprovado
+    EI107: [15, 14],
+    EI108: [11, 12],
+    EI109: [10, 11],
+    EI110: [16, 15],
+    EI201: [15, 14],
+    EI202: [13, 12],
+    EI203: [12, 13],
+  };
+
+  type Stage = "publicada" | "validada" | "submetida" | "rascunho_parcial" | "rascunho_vazio";
+  const stageFor = (code: string): Stage =>
+    code.startsWith("EI1") || code === "EI201"
+      ? "publicada"
+      : code === "EI202"
+        ? "validada"
+        : code === "EI203"
+          ? "submetida"
+          : code === "EI204"
+            ? "rascunho_parcial"
+            : "rascunho_vazio";
+
+  for (const [code, offering] of offeringByCode) {
+    const stage = stageFor(code);
+    const past = code.startsWith("EI1");
+    const sem = offering.semesterId === s25a.id ? "2026-02" : offering.semesterId === s25b.id ? "2026-07" : "2026-11";
+    const at = (day: number) => new Date(`${sem}-${String(day).padStart(2, "0")}T10:00:00+01:00`);
+    const lecturerUser = staff[lecturers.findIndex((l) => l.id === offering.lecturerId)];
+
+    const status =
+      stage === "rascunho_parcial" || stage === "rascunho_vazio" ? ("rascunho" as const) : stage;
+    const [sheet] = await db
+      .insert(s.gradeSheets)
+      .values({
+        tenantId,
+        offeringId: offering.id,
+        epoch: "normal",
+        status,
+        gradingSchemeId: scheme.id,
+        submittedBy: status !== "rascunho" ? lecturerUser.id : null,
+        submittedAt: status !== "rascunho" ? at(past ? 14 : 20) : null,
+        validatedBy: status === "validada" || status === "publicada" ? academic.id : null,
+        validatedAt: status === "validada" || status === "publicada" ? at(past ? 18 : 24) : null,
+        publishedBy: status === "publicada" ? academic.id : null,
+        publishedAt: status === "publicada" ? at(past ? 20 : 26) : null,
+      })
+      .returning();
+
+    if (stage === "rascunho_vazio") continue;
+
+    const rows = students.map((st, i) => {
+      const mine = i === 0 ? myGrades[code] : undefined;
+      const continuous = mine ? mine[0] : pick(7, 18);
+      const hasExam = stage !== "rascunho_parcial";
+      const exam = hasExam ? (mine ? mine[1] : Math.min(20, Math.max(4, continuous + pick(-4, 3)))) : null;
+      const outcome = computeOutcome({ continuous, exam }, DEFAULT_RULES);
+      return {
+        tenantId,
+        gradeSheetId: sheet.id,
+        studentId: st.id,
+        continuous: stage === "rascunho_parcial" && i > 7 ? null : continuous,
+        exam,
+        final: outcome.final,
+        result: stage === "rascunho_parcial" && i > 7 ? ("pendente" as const) : outcome.result,
+        updatedBy: lecturerUser.id,
+        updatedAt: at(10),
+      };
+    });
+    const inserted = await db.insert(s.grades).values(rows).returning();
+
+    await db.insert(s.gradeAuditLog).values([
+      ...inserted.flatMap((g) => [
+        ...(g.continuous !== null
+          ? [{ tenantId, gradeSheetId: sheet.id, gradeId: g.id, action: "lancamento" as const, field: "continuous", newValue: String(g.continuous), actorUserId: lecturerUser.id, createdAt: at(8) }]
+          : []),
+        ...(g.exam !== null
+          ? [{ tenantId, gradeSheetId: sheet.id, gradeId: g.id, action: "lancamento" as const, field: "exam", newValue: String(g.exam), actorUserId: lecturerUser.id, createdAt: at(10) }]
+          : []),
+      ]),
+      ...(status !== "rascunho"
+        ? [{ tenantId, gradeSheetId: sheet.id, action: "submissao" as const, actorUserId: lecturerUser.id, createdAt: at(past ? 14 : 20) }]
+        : []),
+      ...(status === "validada" || status === "publicada"
+        ? [{ tenantId, gradeSheetId: sheet.id, action: "validacao" as const, actorUserId: academic.id, createdAt: at(past ? 18 : 24) }]
+        : []),
+      ...(status === "publicada"
+        ? [{ tenantId, gradeSheetId: sheet.id, action: "publicacao" as const, actorUserId: academic.id, createdAt: at(past ? 20 : 26) }]
+        : []),
+    ]);
+  }
+
+  /* Timetable, exams, attendance for the current semester */
+  const current = ["EI201", "EI202", "EI203", "EI204", "EI205"].map((c) => offeringByCode.get(c)!);
+  const slots: [number, string, string, string, "teorica" | "pratica"][] = [
+    [1, "08:00", "09:30", "Sala B-12", "teorica"],
+    [1, "09:45", "11:15", "Lab. Informática 2", "pratica"],
+    [2, "08:00", "09:30", "Sala B-14", "teorica"],
+    [2, "09:45", "11:15", "Sala B-12", "teorica"],
+    [3, "08:00", "09:30", "Lab. Informática 1", "pratica"],
+    [3, "11:30", "13:00", "Anfiteatro A", "teorica"],
+    [4, "08:00", "09:30", "Sala B-12", "teorica"],
+    [4, "09:45", "11:15", "Lab. Informática 2", "pratica"],
+    [5, "08:00", "09:30", "Sala B-14", "teorica"],
+    [5, "09:45", "11:15", "Anfiteatro A", "teorica"],
+  ];
+  await db.insert(s.scheduleEntries).values(
+    slots.map(([weekday, startsAt, endsAt, room, kind], i) => ({
+      tenantId,
+      offeringId: current[i % current.length].id,
+      weekday,
+      startsAt,
+      endsAt,
+      room,
+      kind,
+    })),
+  );
+
+  await db.insert(s.examSessions).values(
+    [
+      ["EI204", "2026-12-11T09:00:00+01:00", "Anfiteatro A"],
+      ["EI205", "2026-12-16T09:00:00+01:00", "Sala B-14"],
+      ["EI203", "2027-01-26T08:30:00+01:00", "Anfiteatro A"],
+      ["EI202", "2027-01-29T08:30:00+01:00", "Lab. Informática 1"],
+      ["EI201", "2027-02-03T08:30:00+01:00", "Anfiteatro B"],
+    ].map(([code, startsAt, room]) => ({
+      tenantId,
+      offeringId: offeringByCode.get(code)!.id,
+      startsAt: new Date(startsAt),
+      room,
+    })),
+  );
+
+  const attendance: (typeof s.attendanceRecords.$inferInsert)[] = [];
+  for (const [i, offering] of current.entries()) {
+    const weekday = slots.find((_, j) => j % current.length === i)![0];
+    for (let week = 0; week < 8; week++) {
+      const d = new Date(Date.UTC(2026, 9, 5 + weekday - 1 + week * 7));
+      const date = d.toISOString().slice(0, 10);
+      for (const st of students) {
+        const r = rand();
+        const status = r < 0.86 ? "presente" : r < 0.95 ? "falta" : "justificada";
+        attendance.push({
+          tenantId,
+          offeringId: offering.id,
+          studentId: st.id,
+          sessionDate: date,
+          status: st.id === me.id && i === 2 && week % 3 === 0 ? "falta" : status,
+        });
+      }
+    }
+  }
+  await db.insert(s.attendanceRecords).values(attendance);
+
+  /* Finance — propina 48 500 Kz/mês */
+  const PROPINA = 48_500_00;
+  const months = [
+    ["2025-10", "Outubro"], ["2025-11", "Novembro"], ["2025-12", "Dezembro"], ["2026-01", "Janeiro"],
+    ["2026-02", "Fevereiro"], ["2026-03", "Março"], ["2026-04", "Abril"], ["2026-05", "Maio"],
+    ["2026-06", "Junho"], ["2026-07", "Julho"], ["2026-10", "Outubro"], ["2026-11", "Novembro"],
+    ["2026-12", "Dezembro"], ["2027-01", "Janeiro"],
+  ] as const;
+  let receipt = 1040;
+  for (const [i, st] of students.entries()) {
+    const invoiceValues: (typeof s.invoices.$inferInsert)[] = [
+      { tenantId, studentId: st.id, academicYearId: ay25.id, kind: "matricula", description: "Matrícula 2025/2026", reference: `M25${String(i).padStart(4, "0")}`, amountCents: 35_000_00, dueDate: "2025-09-30", status: "paga" },
+      { tenantId, studentId: st.id, academicYearId: ay26.id, kind: "inscricao", description: "Confirmação de matrícula 2026/2027", reference: `C26${String(i).padStart(4, "0")}`, amountCents: 25_000_00, dueDate: "2026-09-30", status: "paga" },
+      ...months.map(([ym, label]) => ({
+        tenantId,
+        studentId: st.id,
+        academicYearId: ym < "2026-09" ? ay25.id : ay26.id,
+        kind: "propina" as const,
+        description: `Propina — ${label} ${ym.slice(0, 4)}`,
+        reference: `P${ym.replace("-", "")}${String(i).padStart(4, "0")}`,
+        amountCents: PROPINA,
+        dueDate: `${ym}-10`,
+        status: (ym <= "2026-10" ? "paga" : "pendente") as "paga" | "pendente",
+      })),
+    ];
+    const invoices = await db.insert(s.invoices).values(invoiceValues).returning();
+    const methods = ["multicaixa_express", "referencia_multicaixa", "transferencia", "tpa"] as const;
+    const paymentRows = invoices
+      .filter((inv) => inv.status === "paga")
+      .map((inv, j) => ({
+        tenantId,
+        studentId: st.id,
+        invoiceId: inv.id,
+        amountCents: inv.amountCents,
+        method: methods[(i + j) % methods.length],
+        transactionRef: `TX${inv.reference}`,
+        receiptNumber: `RC-${inv.dueDate.slice(0, 4)}/${String(receipt++).padStart(5, "0")}`,
+        paidAt: new Date(`${inv.dueDate}T${String(9 + (j % 8)).padStart(2, "0")}:15:00+01:00`),
+      }));
+    await db.insert(s.payments).values(paymentRows);
+  }
+
+  /* Notifications & documents for the demo student */
+  const meUser = studentUsers[0];
+  await db.insert(s.notifications).values([
+    { tenantId, userId: meUser.id, kind: "notas", title: "Notas publicadas: Estruturas de Dados e Algoritmos", body: "A pauta de Estruturas de Dados e Algoritmos — época normal já está disponível.", href: "/estudante/notas", createdAt: new Date("2026-11-26T10:00:00+01:00") },
+    { tenantId, userId: meUser.id, kind: "financeiro", title: "Propina de Novembro em atraso", body: "A propina de Novembro venceu a 10/11/2026. Regularize para evitar a multa de 10%.", href: "/estudante/propinas", createdAt: new Date("2026-11-12T08:00:00+01:00") },
+    { tenantId, userId: meUser.id, kind: "academico", title: "Prova de frequência de Matemática Discreta", body: "Realiza-se a 11/12/2026, às 09:00, no Anfiteatro A.", href: "/estudante/horario", createdAt: new Date("2026-11-20T15:30:00+01:00") },
+    { tenantId, userId: meUser.id, kind: "documentos", title: "Declaração de matrícula disponível", body: "Pode descarregar a declaração de matrícula 2026/2027.", href: "/estudante/documentos", readAt: new Date("2026-10-15T12:00:00+01:00"), createdAt: new Date("2026-10-14T11:00:00+01:00") },
+  ]);
+  await db.insert(s.academicDocuments).values([
+    { tenantId, studentId: me.id, kind: "declaracao_matricula", title: "Declaração de matrícula 2026/2027", status: "disponivel", requestedAt: new Date("2026-10-12T10:00:00+01:00"), issuedAt: new Date("2026-10-14T11:00:00+01:00") },
+    { tenantId, studentId: me.id, kind: "certificado_notas", title: "Certificado de notas — 1.º ano", status: "em_processamento", requestedAt: new Date("2026-11-28T09:00:00+01:00") },
+  ]);
+}
