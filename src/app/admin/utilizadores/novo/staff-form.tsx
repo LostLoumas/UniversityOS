@@ -7,11 +7,22 @@ import { createStaffAction, type CreateStaffState } from "@/app/actions/admin";
 import { ActivationSlip, type SlipInstitution } from "@/components/activation-slip";
 import { FormField, FormSection } from "@/components/form-field";
 import { PrintButton } from "@/components/print-button";
-import { GRANTABLE, PERMISSIONS, ROLE_HINT, ROLE_LABEL, ROLE_PERMISSIONS, STAFF_ROLES, type StaffRole } from "@/lib/permissions";
+import { ScopeSelect, type ScopeOptions } from "@/components/scope-select";
+import {
+  GRANTABLE,
+  PERMISSIONS,
+  ROLE_HINT,
+  ROLE_LABEL,
+  ROLE_PERMISSIONS,
+  SCOPABLE_ROLES,
+  STAFF_ROLES,
+  type StaffRole,
+} from "@/lib/permissions";
 
 type Props = {
   domain: string;
   departments: { id: string; name: string; faculty: string }[];
+  scopes: ScopeOptions;
   institution: SlipInstitution;
   origin: string;
 };
@@ -21,7 +32,7 @@ export function NewStaff(props: Props) {
   return <StaffForm key={round} {...props} onNext={() => setRound((r) => r + 1)} />;
 }
 
-function StaffForm({ domain, departments, institution, origin, onNext }: Props & { onNext: () => void }) {
+function StaffForm({ domain, departments, scopes, institution, origin, onNext }: Props & { onNext: () => void }) {
   const [state, action, pending] = useActionState<CreateStaffState, FormData>(createStaffAction, {});
   const [role, setRole] = useState<StaffRole>((state.values?.role as StaffRole) || "lecturer");
   const err = state.fieldErrors ?? {};
@@ -124,6 +135,17 @@ function StaffForm({ domain, departments, institution, origin, onNext }: Props &
           </FormField>
           <FormField label="N.º de funcionário" required={false} error={err.staffNumber} hint="Vazio para gerar (D0001…).">
             <input name="staffNumber" className="field font-mono uppercase" defaultValue={v?.staffNumber} />
+          </FormField>
+        </FormSection>
+      )}
+
+      {SCOPABLE_ROLES.includes(role) && (
+        <FormSection
+          title="Âmbito"
+          description={`Limite esta pessoa a uma faculdade ou a um curso: só valida e publica pautas, regista estudantes e define propinas dentro dele. Com âmbito, perde o que é da universidade inteira (${PERMISSIONS["regulamento.editar"].label.toLowerCase()} e a administração).`}
+        >
+          <FormField label="Trabalha para" required={false} error={err.scope} className="sm:col-span-2">
+            <ScopeSelect options={scopes} defaultValue={v?.scope ?? ""} />
           </FormField>
         </FormSection>
       )}

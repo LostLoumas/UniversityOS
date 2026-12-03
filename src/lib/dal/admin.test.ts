@@ -13,10 +13,12 @@ import {
   listUsers,
   saveInstitution,
   setGrants,
+  setScope,
   setUserStatus,
 } from "./admin";
 import { activateAccount } from "./registration";
-import { validateSheet } from "./grade-workflow";
+import { getSheetDetail, listAllSheets, validateSheet } from "./grade-workflow";
+import { getRegistrationContext, listFeePlans, listStudents } from "./registration";
 import {
   assignLecturer,
   createAcademicYear,
@@ -42,7 +44,16 @@ let lecturer: Viewer;
 async function viewerFor(email: string): Promise<Viewer> {
   const db = await getDb();
   const [u] = await db.select().from(schema.users).where(eq(schema.users.email, email));
-  return { userId: u.id, tenantId: u.tenantId, role: u.role, fullName: u.fullName, email: u.email, grants: u.grants };
+  return {
+    userId: u.id,
+    tenantId: u.tenantId,
+    role: u.role,
+    fullName: u.fullName,
+    email: u.email,
+    grants: u.grants,
+    scopeFacultyId: u.scopeFacultyId,
+    scopeCourseId: u.scopeCourseId,
+  };
 }
 
 let bi = 500;
@@ -155,8 +166,12 @@ describe("settings and activity", () => {
       pautaVisibility: "nome",
       paymentReminderDays: 7,
       lateFeePercent: 10,
+      lateFeeFrom: "2026-10-01",
     };
     await expect(saveInstitution(admin, { ...base, emailDomain: "not a domain", nif: "12" })).rejects.toThrow(AdminError);
+    // A late fee needs a start date, so old debts aren't all fined at once.
+    const noStart = await saveInstitution(admin, { ...base, lateFeeFrom: "" }).catch((e) => e);
+    expect(Object.keys(noStart.fieldErrors)).toEqual(["lateFeeFrom"]);
     const changed = await saveInstitution(admin, base);
     expect(changed).toContain("pautaVisibility");
     expect(await saveInstitution(admin, base)).toEqual([]);
@@ -229,5 +244,47 @@ describe("academic structure", () => {
 
   it("is closed to people without the permission", async () => {
     await expect(saveFaculty(secretaria, { code: "X", name: "Faculdade X" })).rejects.toThrow(/permissão/);
+  });
+});
+
+describe("âmbito (faculty or course scope)", () => {
+  it("limits a Secretaria to one faculty, everywhere in the academic area", async () => {
+    const faculty = await saveFaculty(admin, { code: "FDI", name: "Faculdade de Direito" });
+    const dep = await saveDepartment(admin, { facultyId: faculty.id, code: "DCJ", name: "Departamento de Ciências Jurídicas" });
+    const law = await saveCourse(admin, { departmentId: dep.id, code: "DIR", name: "Direito", degree: "Licenciatura", durationYears: 5 });
+
+    const everywhere = await listAllSheets(secretaria);
+    expect(everywhere.length).toBeGreaterThan(0);
+    const db = await getDb();
+    const [submitted] = await db.select({ id: schema.gradeSheets.id }).from(schema.gradeSheets).where(eq(schema.gradeSheets.status, "submetida")).limit(1);
+
+    expect(await setScope(admin, secretaria.userId, `faculdade:${faculty.id}`)).toBe("Faculdade de Direito");
+    const scoped = await viewerFor(secretaria.email);
+
+    // Pautas of Engenharia are out of reach.
+    expect(await listAllSheets(scoped)).toEqual([]);
+    await expect(validateSheet(scoped, submitted.id)).rejects.toThrow(/âmbito/);
+    await expect(getSheetDetail(scoped, submitted.id)).rejects.toThrow(/âmbito/);
+    // Students and courses: only Direito.
+    expect(await listStudents(scoped)).toEqual([]);
+    expect((await getRegistrationContext(scoped)).courses.map((c) => c.id)).toEqual([law.id]);
+    expect((await listFeePlans(scoped)).rows.map((r) => r.courseId)).toEqual([law.id]);
+    // University-wide powers are not kept inside a scope.
+    expect(can(scoped, "regulamento.editar")).toBe(false);
+    expect(can(scoped, "pautas.validar")).toBe(true);
+
+    // A faculty that limits someone can't be removed.
+    await expect(removeItem(admin, "faculdade", faculty.id)).rejects.toThrow(/já está a ser usado/);
+
+    expect(await setScope(admin, secretaria.userId, "")).toBeNull();
+    const back = await viewerFor(secretaria.email);
+    expect((await listAllSheets(back)).length).toBe(everywhere.length);
+    await expect(getSheetDetail(back, submitted.id)).resolves.toBeTruthy();
+  });
+
+  it("never limits an administrator, and rejects unknown scopes", async () => {
+    await expect(setScope(admin, admin.userId, "")).rejects.toThrow(/administrador/);
+    await expect(setScope(admin, secretaria.userId, "curso:00000000-0000-0000-0000-000000000000")).rejects.toThrow(AdminError);
+    await expect(setScope(secretaria, lecturer.userId, "")).rejects.toThrow(/permissão/);
   });
 });

@@ -1,11 +1,12 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { computeOutcome, isValidGrade, type GradingRules } from "@/lib/grading";
 import { EPOCH_LABEL } from "@/lib/locale";
 import { can, canAny } from "@/lib/permissions";
 import { resolveScheme } from "./rules";
+import { courseInScope, isCourseInScope } from "./scope";
 
 /**
  * Grade publication workflow
@@ -33,13 +34,25 @@ async function loadSheet(db: DB, viewer: Viewer, sheetId: string) {
       sheet: gradeSheets,
       offeringId: offerings.id,
       lecturerUserId: lecturers.userId,
+      courseId: schema.disciplines.courseId,
+      facultyId: schema.departments.facultyId,
     })
     .from(gradeSheets)
     .innerJoin(offerings, eq(offerings.id, gradeSheets.offeringId))
+    .innerJoin(schema.disciplines, eq(schema.disciplines.id, offerings.disciplineId))
+    .innerJoin(schema.courses, eq(schema.courses.id, schema.disciplines.courseId))
+    .innerJoin(schema.departments, eq(schema.departments.id, schema.courses.departmentId))
     .leftJoin(lecturers, eq(lecturers.id, offerings.lecturerId))
     .where(and(eq(gradeSheets.id, sheetId), eq(gradeSheets.tenantId, viewer.tenantId)));
   if (!row) throw new WorkflowError("Pauta não encontrada.");
   return row;
+}
+
+/** Reviewers limited to a faculty or course only act on pautas inside it. */
+async function assertSheetInScope(db: DB, viewer: Viewer, courseId: string) {
+  if (!(await isCourseInScope(viewer, courseId, db))) {
+    throw new WorkflowError("Esta pauta está fora do seu âmbito.");
+  }
 }
 
 function assertLecturerOwns(viewer: Viewer, lecturerUserId: string | null) {
@@ -201,7 +214,7 @@ async function sheetTitle(db: DB, sheetId: string) {
 
 export async function submitSheet(viewer: Viewer, sheetId: string) {
   const db = await getDb();
-  const { sheet, offeringId, lecturerUserId } = await loadSheet(db, viewer, sheetId);
+  const { sheet, offeringId, lecturerUserId, courseId, facultyId } = await loadSheet(db, viewer, sheetId);
   assertLecturerOwns(viewer, lecturerUserId);
   if (sheet.status !== "rascunho" && sheet.status !== "devolvida") {
     throw new WorkflowError("Só é possível submeter pautas em lançamento ou devolvidas.");
@@ -228,8 +241,14 @@ export async function submitSheet(viewer: Viewer, sheetId: string) {
       and(
         eq(schema.users.tenantId, viewer.tenantId),
         eq(schema.users.status, "activo"),
-        // Reviewers by role, plus anyone granted the permission individually.
+        // Reviewers by role, plus anyone granted the permission individually…
         or(inArray(schema.users.role, [...REVIEWERS]), sql`${schema.users.grants} @> '["pautas.validar"]'::jsonb`),
+        // …whose âmbito covers this course.
+        or(
+          and(isNull(schema.users.scopeFacultyId), isNull(schema.users.scopeCourseId)),
+          eq(schema.users.scopeCourseId, courseId),
+          eq(schema.users.scopeFacultyId, facultyId),
+        ),
       ),
     );
   if (reviewers.length && t) {
@@ -249,7 +268,8 @@ export async function submitSheet(viewer: Viewer, sheetId: string) {
 export async function validateSheet(viewer: Viewer, sheetId: string) {
   if (!can(viewer, "pautas.validar")) throw new WorkflowError("Sem permissão para validar pautas.");
   const db = await getDb();
-  const { sheet, offeringId } = await loadSheet(db, viewer, sheetId);
+  const { sheet, offeringId, courseId } = await loadSheet(db, viewer, sheetId);
+  await assertSheetInScope(db, viewer, courseId);
   if (sheet.status !== "submetida") throw new WorkflowError("Só é possível validar pautas submetidas.");
   const scheme = await resolveScheme(db, viewer.tenantId, offeringId);
   const { pending } = await recompute(db, viewer.tenantId, sheetId, scheme.rules);
@@ -266,7 +286,8 @@ export async function returnSheet(viewer: Viewer, sheetId: string, reason: strin
   if (!can(viewer, "pautas.validar")) throw new WorkflowError("Sem permissão para devolver pautas.");
   if (!reason.trim()) throw new WorkflowError("Indique o motivo da devolução ao docente.");
   const db = await getDb();
-  const { sheet, lecturerUserId } = await loadSheet(db, viewer, sheetId);
+  const { sheet, lecturerUserId, courseId } = await loadSheet(db, viewer, sheetId);
+  await assertSheetInScope(db, viewer, courseId);
   if (sheet.status !== "submetida" && sheet.status !== "validada") {
     throw new WorkflowError("Só é possível devolver pautas submetidas ou validadas.");
   }
@@ -294,7 +315,8 @@ export async function returnSheet(viewer: Viewer, sheetId: string, reason: strin
 export async function publishSheet(viewer: Viewer, sheetId: string) {
   if (!can(viewer, "pautas.publicar")) throw new WorkflowError("Sem permissão para publicar pautas.");
   const db = await getDb();
-  const { sheet } = await loadSheet(db, viewer, sheetId);
+  const { sheet, courseId } = await loadSheet(db, viewer, sheetId);
+  await assertSheetInScope(db, viewer, courseId);
   if (sheet.status !== "validada") throw new WorkflowError("Só é possível publicar pautas validadas.");
   await transition(db, viewer, sheetId, "publicacao", {
     status: "publicada",
@@ -326,11 +348,15 @@ export async function publishSheet(viewer: Viewer, sheetId: string) {
 
 export async function getSheetDetail(viewer: Viewer, sheetId: string) {
   const db = await getDb();
-  const { sheet, offeringId, lecturerUserId } = await loadSheet(db, viewer, sheetId);
-  if (viewer.role === "lecturer" && viewer.userId !== lecturerUserId) {
-    throw new WorkflowError("Esta pauta pertence a outro docente.");
+  const { sheet, offeringId, lecturerUserId, courseId } = await loadSheet(db, viewer, sheetId);
+  const ownsIt = viewer.role === "lecturer" && viewer.userId === lecturerUserId;
+  if (!ownsIt) {
+    // Reviewers (by role or by an individual grant), inside their âmbito.
+    if (!canAny(viewer, ["pautas.validar", "pautas.publicar"])) {
+      throw new WorkflowError(viewer.role === "lecturer" ? "Esta pauta pertence a outro docente." : "Sem permissão.");
+    }
+    await assertSheetInScope(db, viewer, courseId);
   }
-  if (viewer.role === "student") throw new WorkflowError("Sem permissão.");
 
   const [meta] = await db
     .select({
@@ -433,6 +459,6 @@ export async function listAllSheets(viewer: Viewer) {
     .innerJoin(schema.classGroups, eq(schema.classGroups.id, offerings.classGroupId))
     .leftJoin(lecturers, eq(lecturers.id, offerings.lecturerId))
     .leftJoin(schema.users, eq(schema.users.id, lecturers.userId))
-    .where(eq(gradeSheets.tenantId, viewer.tenantId))
+    .where(and(eq(gradeSheets.tenantId, viewer.tenantId), courseInScope(viewer, schema.courses.id)))
     .orderBy(desc(gradeSheets.submittedAt), asc(schema.disciplines.name));
 }

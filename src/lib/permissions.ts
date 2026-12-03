@@ -4,6 +4,11 @@
  * example letting one docente validate pautas. Managing users is reserved to
  * the administrator role so nobody can grant themselves more power.
  *
+ * A person can also be limited to one faculty or one course (their âmbito).
+ * A limited person keeps only the permissions that make sense inside it
+ * (SCOPABLE) and exercises them only there: the data layer filters by the
+ * scope (src/lib/dal/scope.ts). University-wide powers need no limit.
+ *
  * Pure module, safe on client and server.
  */
 import type { userRole } from "@/db/schema";
@@ -55,9 +60,25 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
 /** Permissions the administrator may grant individually. */
 export const GRANTABLE: readonly Permission[] = ALL_PERMISSIONS.filter((p) => p !== "admin.utilizadores");
 
-export type PermissionSubject = { role: Role; grants?: readonly string[] | null };
+/** Permissions that can be exercised inside one faculty or course. */
+export const SCOPABLE: readonly Permission[] = ["pautas.validar", "pautas.publicar", "estudantes.registar", "propinas.editar"];
+
+/** Roles that may be limited to a faculty or course. */
+export const SCOPABLE_ROLES: readonly Role[] = ["lecturer", "academic_admin", "finance"];
+
+export type PermissionSubject = {
+  role: Role;
+  grants?: readonly string[] | null;
+  scopeFacultyId?: string | null;
+  scopeCourseId?: string | null;
+};
+
+export function isScoped(subject: PermissionSubject) {
+  return !!(subject.scopeFacultyId || subject.scopeCourseId);
+}
 
 export function can(subject: PermissionSubject, permission: Permission) {
+  if (isScoped(subject) && !SCOPABLE.includes(permission)) return false;
   return ROLE_PERMISSIONS[subject.role].includes(permission) || (subject.role !== "student" && !!subject.grants?.includes(permission));
 }
 

@@ -4,6 +4,7 @@ import { LogOut } from "lucide-react";
 import { logoutAction } from "@/app/actions/auth";
 import { getViewer } from "@/lib/auth";
 import { academicHomeFor, adminHomeFor, canAny, type Permission } from "@/lib/permissions";
+import { scopeName } from "@/lib/dal/scope";
 import { StaffNavLinksLive } from "./staff-nav-links";
 
 export type StaffLink = { href: string; label: string; exact?: boolean; also?: string; perms?: Permission[] };
@@ -12,7 +13,13 @@ type AreaKey = "docente" | "academico" | "admin";
 async function Who() {
   const v = await getViewer();
   if (!v) return null;
-  return <span className="hidden text-[13px] whitespace-nowrap text-ink-2 xl:inline">{v.fullName}</span>;
+  const scope = await scopeName(v);
+  return (
+    <span className="hidden text-right text-[13px] leading-tight whitespace-nowrap text-ink-2 xl:block">
+      {v.fullName}
+      {scope && <span className="block text-[11px] text-ink-3">Âmbito: {scope}</span>}
+    </span>
+  );
 }
 
 /** Only the links this person may open. */

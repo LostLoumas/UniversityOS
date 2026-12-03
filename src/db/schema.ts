@@ -9,12 +9,13 @@
  */
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
+  check,
   date,
   integer,
   index,
-
   jsonb,
   numeric,
   pgEnum,
@@ -125,10 +126,15 @@ export const documentStatus = pgEnum("document_status", [
 export type InstitutionSettings = {
   /** How classmates appear on a published pauta. */
   pautaVisibility: "nome" | "numero" | "apenas_proprio";
-  /** Days before due date when a payment reminder is sent. */
+  /** Days before the due date when students are reminded to pay. 0 = no reminders. */
   paymentReminderDays: number;
-  /** Late fee in percent applied after the due date (informational). */
+  /** Late fee, in percent of a propina paid after its due date. 0 = no late fees. */
   lateFeePercent: number;
+  /**
+   * Late fees apply only to propinas due on or after this date (YYYY-MM-DD),
+   * so turning them on never fines old debts retroactively. Null = off.
+   */
+  lateFeeFrom?: string | null;
 };
 
 export const institutions = pgTable("institutions", {
@@ -339,9 +345,16 @@ export const users = pgTable(
     status: text("status").$type<"activo" | "suspenso">().notNull().default("activo"),
     /** Permissions granted on top of the role defaults (see src/lib/permissions.ts). */
     grants: jsonb("grants").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    /**
+     * Âmbito: limits the person's pauta, registration and fee-plan permissions
+     * to one faculty or one course. Both null = the whole university.
+     */
+    scopeFacultyId: uuid("scope_faculty_id").references(() => faculties.id),
+    scopeCourseId: uuid("scope_course_id").references(() => courses.id),
     createdAt: createdAt(),
   },
   (t) => [
+    check("users_single_scope", sql`${t.scopeFacultyId} is null or ${t.scopeCourseId} is null`),
     uniqueIndex("users_tenant_email_uq").on(t.tenantId, t.email),
     uniqueIndex("users_tenant_bi_uq")
       .on(t.tenantId, t.biNumber)
@@ -606,9 +619,16 @@ export const invoices = pgTable(
     amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
     dueDate: date("due_date").notNull(),
     status: invoiceStatus("status").notNull().default("pendente"),
+    /** For a late fee (kind "multa"): the propina it penalises. One fee per propina. */
+    penaltyForId: uuid("penalty_for_id").references((): AnyPgColumn => invoices.id),
+    /** When the student was reminded that this payment is due. */
+    reminderSentAt: timestamp("reminder_sent_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
-  (t) => [index("invoices_tenant_student_idx").on(t.tenantId, t.studentId)],
+  (t) => [
+    index("invoices_tenant_student_idx").on(t.tenantId, t.studentId),
+    uniqueIndex("invoices_penalty_for_uq").on(t.penaltyForId),
+  ],
 );
 
 export const payments = pgTable(

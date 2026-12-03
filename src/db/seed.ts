@@ -68,6 +68,7 @@ export async function seed(db: DB) {
       email: "secretaria@unipalanca.test",
       emailDomain: "unipalanca.test",
       phone: "+244222000000",
+      settings: { pautaVisibility: "numero", paymentReminderDays: 10, lateFeePercent: 10, lateFeeFrom: "2026-10-01" },
       province: "Luanda",
       municipality: "Talatona",
       address: "Via S8, Talatona",

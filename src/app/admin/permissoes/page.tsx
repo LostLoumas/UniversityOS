@@ -17,7 +17,7 @@ export default async function PermissionsPage() {
       <PageHeader
         eyebrow="Administração"
         title="Permissões"
-        description="Cada papel traz um conjunto fixo de permissões. Para dar a uma pessoa algo a mais (por exemplo, um docente que valida pautas), abra a sua conta e acrescente a permissão."
+        description="Cada papel traz um conjunto fixo de permissões. Na conta de cada pessoa pode acrescentar permissões (por exemplo, um docente que valida pautas) ou limitá-la a uma faculdade ou curso."
       />
 
       <Card className="mb-6">
@@ -43,14 +43,15 @@ export default async function PermissionsPage() {
         </div>
         <p className="border-t border-line px-5 py-3 text-[12px] text-ink-3">
           Os estudantes não têm permissões administrativas: acedem apenas ao seu portal. «Gerir utilizadores e permissões» pertence só ao papel de
-          administrador e não pode ser concedida individualmente.
+          administrador e não pode ser concedida individualmente. Quem tem âmbito (uma faculdade ou um curso) só conserva as permissões de pautas,
+          registo de estudantes e propinas, e exerce-as apenas dentro desse âmbito.
         </p>
       </Card>
 
       <Card>
-        <CardHeader title="Pessoas com permissões adicionais" subtitle="Reveja esta lista sempre que alguém muda de funções." />
+        <CardHeader title="Excepções ao papel" subtitle="Pessoas com permissões adicionais ou com âmbito limitado. Reveja esta lista sempre que alguém muda de funções." />
         {extras.length === 0 ? (
-          <EmptyState title="Ninguém tem permissões além do papel" />
+          <EmptyState title="Todos seguem o seu papel, para toda a universidade" />
         ) : (
           <ul className="divide-y divide-line border-t border-line">
             {extras.map((u) => (
@@ -64,6 +65,7 @@ export default async function PermissionsPage() {
                     </span>
                   </span>
                   <span className="flex flex-wrap gap-1.5">
+                    {u.scope && <Pill t="warn">Âmbito: {u.scope}</Pill>}
                     {u.grants.map((p) => (
                       <Pill key={p} t="rio">
                         {PERMISSIONS[p as Permission]?.label ?? p}

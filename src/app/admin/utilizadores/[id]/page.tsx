@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePermission } from "@/lib/auth";
-import { getUserDetail, type ActivityEntry } from "@/lib/dal/admin";
+import { getUserDetail, listScopeOptions, type ActivityEntry } from "@/lib/dal/admin";
+import { scopeName } from "@/lib/dal/scope";
 import { getInstitutionHeader } from "@/lib/dal/registration";
 import { siteOrigin } from "@/lib/origin";
-import { changeRoleAction, issueCodeAction, reactivateAction, setGrantsAction, suspendAction } from "@/app/actions/admin";
+import { changeRoleAction, issueCodeAction, reactivateAction, setGrantsAction, setScopeAction, suspendAction } from "@/app/actions/admin";
+import { ScopeSelect, scopeValue } from "@/components/scope-select";
 import { ActionForm } from "@/components/action-form";
 import { ActivityList } from "@/components/activity-list";
 import { CodeIssuer } from "@/components/code-issuer";
@@ -17,6 +19,8 @@ import {
   ROLE_HINT,
   ROLE_LABEL,
   ROLE_PERMISSIONS,
+  SCOPABLE,
+  SCOPABLE_ROLES,
   STAFF_ROLES,
 } from "@/lib/permissions";
 import { ACTIVATION_MAX_ATTEMPTS } from "@/lib/registration";
@@ -27,9 +31,16 @@ export default async function UserPage({ params }: PageProps<"/admin/utilizadore
   const viewer = await requirePermission("admin.utilizadores");
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
-  const [d, institution, origin] = await Promise.all([getUserDetail(viewer, id), getInstitutionHeader(viewer), siteOrigin()]);
+  const [d, institution, origin, scopes] = await Promise.all([
+    getUserDetail(viewer, id),
+    getInstitutionHeader(viewer),
+    siteOrigin(),
+    listScopeOptions(viewer),
+  ]);
   if (!d) notFound();
   const { user } = d;
+  const scope = await scopeName(user);
+  const scoped = scope !== null;
   const self = user.id === viewer.userId;
   const isStudent = user.role === "student";
   const suspended = user.status === "suspenso";
@@ -68,6 +79,7 @@ export default async function UserPage({ params }: PageProps<"/admin/utilizadore
             <Pill t="neutral">{ROLE_LABEL[user.role]}</Pill>
             {suspended ? <Pill t="fail">Suspensa</Pill> : d.activated ? <Pill t="pass">Activa</Pill> : <Pill t="warn">Por activar</Pill>}
             {self && <Pill t="rio">A sua conta</Pill>}
+            {scope && <Pill t="warn">Âmbito: {scope}</Pill>}
           </span>
         }
       />
@@ -102,6 +114,21 @@ export default async function UserPage({ params }: PageProps<"/admin/utilizadore
             </Card>
           )}
 
+          {SCOPABLE_ROLES.includes(user.role) && (
+            <Card>
+              <CardHeader
+                title="Âmbito"
+                subtitle="Limite esta pessoa a uma faculdade ou a um curso. Dentro dele valida e publica pautas, regista estudantes e define propinas, conforme as permissões abaixo; o resto da universidade deixa de lhe aparecer."
+              />
+              <ActionForm action={setScopeAction.bind(null, user.id)} submitLabel="Guardar âmbito" variant="quiet" className="px-5 pb-5" footerClassName="mt-3">
+                <label htmlFor="scope" className="sr-only">
+                  Âmbito
+                </label>
+                <ScopeSelect id="scope" options={scopes} defaultValue={scopeValue(user)} />
+              </ActionForm>
+            </Card>
+          )}
+
           <Card>
             <CardHeader
               title="Permissões"
@@ -126,8 +153,10 @@ export default async function UserPage({ params }: PageProps<"/admin/utilizadore
                     {ALL_PERMISSIONS.map((p) => {
                       const fromRole = ROLE_PERMISSIONS[user.role].includes(p);
                       const grantable = GRANTABLE.includes(p);
+                      // Inside an âmbito, university-wide permissions have no effect.
+                      const inert = scoped && !SCOPABLE.includes(p);
                       return (
-                        <li key={p} className="flex items-start gap-3 px-4 py-3">
+                        <li key={p} className={`flex items-start gap-3 px-4 py-3 ${inert ? "opacity-55" : ""}`}>
                           <input
                             type="checkbox"
                             name="grants"
@@ -142,7 +171,9 @@ export default async function UserPage({ params }: PageProps<"/admin/utilizadore
                             <span className="block text-[12px] text-ink-3">{PERMISSIONS[p].hint}</span>
                           </span>
                           <span className="shrink-0 pt-0.5">
-                            {fromRole ? (
+                            {inert && (fromRole || user.grants.includes(p)) ? (
+                              <Pill t="warn">Sem efeito com âmbito</Pill>
+                            ) : fromRole ? (
                               <Pill>Do papel</Pill>
                             ) : user.grants.includes(p) ? (
                               <Pill t="rio">Adicional</Pill>

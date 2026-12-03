@@ -10,12 +10,14 @@ import {
   cleanGrants,
   PERMISSIONS,
   ROLE_LABEL,
+  SCOPABLE_ROLES,
   STAFF_ROLES,
   type Permission,
   type Role,
   type StaffRole,
 } from "@/lib/permissions";
 import { createActivation } from "./registration";
+import { scopeName } from "./scope";
 
 /**
  * Administration: staff accounts, roles and permissions, account status,
@@ -229,6 +231,8 @@ export type StaffInput = {
   academicTitle?: string;
   staffNumber?: string;
   grants?: string[];
+  /** "", "faculdade:<id>" or "curso:<id>"; ignored for administrators. */
+  scope?: string;
 };
 
 export type CreatedStaff = {
@@ -286,10 +290,11 @@ export async function createStaffUser(viewer: Viewer, input: StaffInput): Promis
   if (Object.keys(errors).length) throw new AdminError("Corrija os campos assinalados.", errors);
 
   const grants = cleanGrants(role, input.grants ?? []);
+  const scope = SCOPABLE_ROLES.includes(role) ? await resolveScope(db, viewer.tenantId, input.scope ?? "") : {};
   return db.transaction(async (tx) => {
     const [user] = await tx
       .insert(s.users)
-      .values({ tenantId: viewer.tenantId, email, fullName, role, phone, biNumber: bi, nif: bi, passwordHash: null, grants })
+      .values({ tenantId: viewer.tenantId, email, fullName, role, phone, biNumber: bi, nif: bi, passwordHash: null, grants, ...scope })
       .returning();
     let number: string | null = null;
     if (role === "lecturer") {
@@ -365,7 +370,16 @@ export async function changeRole(viewer: Viewer, userId: string, newRole: string
 
   await db.transaction(async (tx) => {
     // Extra grants that the new role already includes are dropped.
-    await tx.update(s.users).set({ role, grants: cleanGrants(role, u.grants) }).where(eq(s.users.id, u.id));
+    // An administrator works for the whole university: no âmbito.
+    const keepScope = SCOPABLE_ROLES.includes(role);
+    await tx
+      .update(s.users)
+      .set({
+        role,
+        grants: cleanGrants(role, u.grants),
+        ...(keepScope ? {} : { scopeFacultyId: null, scopeCourseId: null }),
+      })
+      .where(eq(s.users.id, u.id));
     if (role === "lecturer") {
       const [existing] = await tx.select({ id: s.lecturers.id }).from(s.lecturers).where(eq(s.lecturers.userId, u.id));
       if (!existing) {
@@ -473,14 +487,94 @@ export async function issueAccessCode(viewer: Viewer, userId: string) {
 }
 
 /** Staff who hold permissions beyond their role. */
+/** People with extra permissions or a limited âmbito: the exceptions to the role table. */
 export async function listExtraGrants(viewer: Viewer) {
   assertCan(viewer, "admin.utilizadores");
   const db = await getDb();
-  return db
-    .select({ id: s.users.id, fullName: s.users.fullName, role: s.users.role, grants: s.users.grants, status: s.users.status })
+  const rows = await db
+    .select({
+      id: s.users.id,
+      tenantId: s.users.tenantId,
+      fullName: s.users.fullName,
+      role: s.users.role,
+      grants: s.users.grants,
+      status: s.users.status,
+      scopeFacultyId: s.users.scopeFacultyId,
+      scopeCourseId: s.users.scopeCourseId,
+    })
     .from(s.users)
-    .where(and(eq(s.users.tenantId, viewer.tenantId), sql`jsonb_array_length(${s.users.grants}) > 0`))
+    .where(
+      and(
+        eq(s.users.tenantId, viewer.tenantId),
+        or(sql`jsonb_array_length(${s.users.grants}) > 0`, sql`${s.users.scopeFacultyId} is not null`, sql`${s.users.scopeCourseId} is not null`),
+      ),
+    )
     .orderBy(asc(s.users.fullName));
+  return Promise.all(rows.map(async (r) => ({ ...r, scope: await scopeName(r) })));
+}
+
+/* ───────────── Âmbito ───────────── */
+
+/** Faculties with their courses, for choosing a person's âmbito. */
+export async function listScopeOptions(viewer: Viewer) {
+  const db = await getDb();
+  const [faculties, courses] = await Promise.all([
+    db.select({ id: s.faculties.id, name: s.faculties.name }).from(s.faculties).where(eq(s.faculties.tenantId, viewer.tenantId)).orderBy(asc(s.faculties.name)),
+    db
+      .select({ id: s.courses.id, name: s.courses.name, facultyId: s.departments.facultyId })
+      .from(s.courses)
+      .innerJoin(s.departments, eq(s.departments.id, s.courses.departmentId))
+      .where(eq(s.courses.tenantId, viewer.tenantId))
+      .orderBy(asc(s.courses.name)),
+  ]);
+  return faculties.map((f) => ({ ...f, courses: courses.filter((c) => c.facultyId === f.id) }));
+}
+
+/** Parses "", "faculdade:<id>" or "curso:<id>" and checks it belongs to the university. */
+async function resolveScope(db: DB, tenantId: string, value: string) {
+  const none = { scopeFacultyId: null, scopeCourseId: null };
+  if (!value) return none;
+  const [kind, id] = value.split(":");
+  const valid = /^[0-9a-f-]{36}$/i.test(id ?? "");
+  if (kind === "faculdade" && valid) {
+    const [f] = await db.select({ id: s.faculties.id }).from(s.faculties).where(and(eq(s.faculties.id, id), eq(s.faculties.tenantId, tenantId)));
+    if (f) return { scopeFacultyId: f.id, scopeCourseId: null };
+  }
+  if (kind === "curso" && valid) {
+    const [c] = await db.select({ id: s.courses.id }).from(s.courses).where(and(eq(s.courses.id, id), eq(s.courses.tenantId, tenantId)));
+    if (c) return { scopeFacultyId: null, scopeCourseId: c.id };
+  }
+  throw new AdminError("Âmbito inválido.", { scope: "Escolha uma faculdade ou um curso da lista." });
+}
+
+/**
+ * Limit a person to one faculty or course ("" = the whole university).
+ * Takes effect on their next page: permissions are read on every request.
+ * Returns the scope's name, or null for the whole university.
+ */
+export async function setScope(viewer: Viewer, userId: string, value: string) {
+  assertCan(viewer, "admin.utilizadores");
+  const db = await getDb();
+  const u = await loadTarget(db, viewer, userId);
+  if (!SCOPABLE_ROLES.includes(u.role)) {
+    throw new AdminError(
+      u.role === "student" ? "Estudantes não têm âmbito." : "Um administrador trabalha para toda a universidade; não pode ser limitado.",
+    );
+  }
+  const next = await resolveScope(db, viewer.tenantId, value);
+  const name = await scopeName({ tenantId: viewer.tenantId, ...next });
+  if (next.scopeFacultyId === u.scopeFacultyId && next.scopeCourseId === u.scopeCourseId) return name;
+  await db.update(s.users).set(next).where(eq(s.users.id, u.id));
+  await recordAudit({
+    tenantId: viewer.tenantId,
+    actorUserId: viewer.userId,
+    action: "utilizador.ambito",
+    entityType: "utilizador",
+    entityId: u.id,
+    summary: name ? `Limitou ${u.fullName} a: ${name}` : `Retirou o limite de âmbito de ${u.fullName} (toda a universidade)`,
+    metadata: next,
+  });
+  return name;
 }
 
 /* ───────────── University settings ───────────── */
@@ -506,6 +600,8 @@ export type InstitutionInput = {
   pautaVisibility: string;
   paymentReminderDays: number;
   lateFeePercent: number;
+  /** YYYY-MM-DD, or "" when late fees are off. */
+  lateFeeFrom?: string;
 };
 
 const FIELD_LABEL: Record<string, string> = {
@@ -522,6 +618,7 @@ const FIELD_LABEL: Record<string, string> = {
   pautaVisibility: "visibilidade das pautas",
   paymentReminderDays: "aviso de pagamento",
   lateFeePercent: "multa por atraso",
+  lateFeeFrom: "início das multas",
 };
 
 export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
@@ -544,6 +641,11 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
   if (!Number.isFinite(input.lateFeePercent) || input.lateFeePercent < 0 || input.lateFeePercent > 100) {
     errors.lateFeePercent = "Entre 0 e 100%.";
   }
+  const lateFeeFrom = t(input.lateFeeFrom ?? "");
+  if (lateFeeFrom && !/^\d{4}-\d{2}-\d{2}$/.test(lateFeeFrom)) errors.lateFeeFrom = "Data inválida.";
+  else if (input.lateFeePercent > 0 && !lateFeeFrom) {
+    errors.lateFeeFrom = "Indique a partir de que prazo se aplicam multas, para não multar dívidas antigas de uma vez.";
+  }
   if (Object.keys(errors).length) throw new AdminError("Corrija os campos assinalados.", errors);
 
   const db = await getDb();
@@ -553,6 +655,7 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
     pautaVisibility: input.pautaVisibility as InstitutionSettings["pautaVisibility"],
     paymentReminderDays: input.paymentReminderDays,
     lateFeePercent: input.lateFeePercent,
+    lateFeeFrom: input.lateFeePercent > 0 ? lateFeeFrom : null,
   };
   const next = {
     name: t(input.name),
@@ -570,7 +673,9 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
     ...Object.entries(next)
       .filter(([k, v]) => (before as Record<string, unknown>)[k] !== v)
       .map(([k]) => k),
-    ...(["pautaVisibility", "paymentReminderDays", "lateFeePercent"] as const).filter((k) => before.settings[k] !== settings[k]),
+    ...(["pautaVisibility", "paymentReminderDays", "lateFeePercent", "lateFeeFrom"] as const).filter(
+      (k) => (before.settings[k] ?? null) !== (settings[k] ?? null),
+    ),
   ];
   if (!changed.length) return [];
   await db.update(s.institutions).set({ ...next, settings }).where(eq(s.institutions.id, viewer.tenantId));

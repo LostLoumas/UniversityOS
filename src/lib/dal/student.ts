@@ -6,6 +6,7 @@ import type { Viewer } from "@/lib/auth";
 import { DEFAULT_RULES, isPassing, type GradeResult } from "@/lib/grading";
 import { daysUntil, todayInLuanda } from "@/lib/locale";
 import { resolveScheme, rulesFromScheme } from "./rules";
+import { applyFeeRules } from "./fees";
 
 /**
  * Student-facing read models. Every query is scoped by the viewer's tenant and
@@ -423,8 +424,19 @@ export async function getAttendanceSummary(viewer: Viewer) {
 
 /* ───────────── Finance ───────────── */
 
+/**
+ * Bring this student's account up to date (payment reminders, late fees)
+ * before showing it. Once per request; idempotent.
+ */
+export const applyStudentFeeRules = cache(async (viewer: Viewer) => {
+  if (viewer.role !== "student") return;
+  const { studentId } = await getStudentProfile(viewer);
+  await applyFeeRules(viewer.tenantId, { studentId });
+});
+
 export async function getFinance(viewer: Viewer) {
   const { studentId } = await getStudentProfile(viewer);
+  await applyStudentFeeRules(viewer);
   const db = await getDb();
   const invoiceRows = await db
     .select({

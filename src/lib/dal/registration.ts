@@ -5,7 +5,7 @@ import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { hashPassword } from "@/lib/password";
 import { recordAudit } from "@/lib/audit";
-import { can } from "@/lib/permissions";
+import { can, canAny } from "@/lib/permissions";
 import { fold, todayInLuanda } from "@/lib/locale";
 import {
   ACTIVATION_HOURS,
@@ -21,6 +21,7 @@ import {
   type StudentRegistration,
   type StudentRowInput,
 } from "@/lib/registration";
+import { courseInScope } from "./scope";
 
 /**
  * Student registration by the Secretaria Académica, account activation by the
@@ -79,7 +80,7 @@ export async function getRegistrationContext(viewer: Viewer): Promise<Registrati
   const courses = await db
     .select({ id: s.courses.id, code: s.courses.code, name: s.courses.name, durationYears: s.courses.durationYears })
     .from(s.courses)
-    .where(eq(s.courses.tenantId, viewer.tenantId))
+    .where(and(eq(s.courses.tenantId, viewer.tenantId), courseInScope(viewer, s.courses.id)))
     .orderBy(asc(s.courses.name));
   const classGroups = ay
     ? await db
@@ -91,7 +92,13 @@ export async function getRegistrationContext(viewer: Viewer): Promise<Registrati
           regime: s.classGroups.regime,
         })
         .from(s.classGroups)
-        .where(and(eq(s.classGroups.tenantId, viewer.tenantId), eq(s.classGroups.academicYearId, ay.id)))
+        .where(
+          and(
+            eq(s.classGroups.tenantId, viewer.tenantId),
+            eq(s.classGroups.academicYearId, ay.id),
+            courseInScope(viewer, s.classGroups.courseId),
+          ),
+        )
         .orderBy(asc(s.classGroups.code))
     : [];
   return { currentYear: Number(todayInLuanda().slice(0, 4)), courses, classGroups, academicYear: ay?.label ?? null };
@@ -252,7 +259,11 @@ export async function registerStudents(
   const domain = inst.emailDomain ?? inst.email?.split("@")[1] ?? `${inst.slug}.ao`;
 
   const courses = new Map(
-    (await db.select().from(s.courses).where(eq(s.courses.tenantId, tenantId))).map((c) => [c.id, c]),
+    // Only courses inside the registrar's âmbito: others read as unknown.
+    (await db.select().from(s.courses).where(and(eq(s.courses.tenantId, tenantId), courseInScope(viewer, s.courses.id)))).map((c) => [
+      c.id,
+      c,
+    ]),
   );
   const classGroups = new Map(
     (
@@ -467,7 +478,7 @@ export async function reissueActivation(viewer: Viewer, studentId: string) {
     .select({ userId: s.students.userId, name: s.users.fullName })
     .from(s.students)
     .innerJoin(s.users, eq(s.users.id, s.students.userId))
-    .where(and(eq(s.students.id, studentId), eq(s.students.tenantId, viewer.tenantId)));
+    .where(and(eq(s.students.id, studentId), eq(s.students.tenantId, viewer.tenantId), courseInScope(viewer, s.students.courseId)));
   if (!row) throw new RegistrationError("Estudante não encontrado.");
   return db.transaction(async (tx) => {
     const result = await createActivation(tx, viewer.tenantId, row.userId, viewer.userId);
@@ -610,6 +621,7 @@ export async function listStudents(viewer: Viewer, q = "") {
     .where(
       and(
         eq(s.students.tenantId, viewer.tenantId),
+        courseInScope(viewer, s.students.courseId),
         term
           ? or(
               ilike(s.users.fullName, `%${term}%`),
@@ -637,7 +649,7 @@ export async function getStudentForSecretaria(viewer: Viewer, studentId: string)
     .innerJoin(s.users, eq(s.users.id, s.students.userId))
     .innerJoin(s.courses, eq(s.courses.id, s.students.courseId))
     .leftJoin(s.classGroups, eq(s.classGroups.id, s.students.classGroupId))
-    .where(and(eq(s.students.id, studentId), eq(s.students.tenantId, viewer.tenantId)));
+    .where(and(eq(s.students.id, studentId), eq(s.students.tenantId, viewer.tenantId), courseInScope(viewer, s.students.courseId)));
   if (!row) return null;
 
   const [activation] = await db
@@ -679,7 +691,8 @@ export async function getStudentForSecretaria(viewer: Viewer, studentId: string)
 /* ───────────── Fee plans ───────────── */
 
 export async function listFeePlans(viewer: Viewer) {
-  if (!can(viewer, "propinas.editar")) throw new RegistrationError("Sem permissão.");
+  // Read by the fee-plan editor, and by registration (to issue fees).
+  if (!canAny(viewer, ["propinas.editar", "estudantes.registar"])) throw new RegistrationError("Sem permissão.");
   const db = await getDb();
   const ay = await getCurrentAcademicYear(db, viewer.tenantId);
   if (!ay) return { academicYear: null, rows: [] };
@@ -690,7 +703,7 @@ export async function listFeePlans(viewer: Viewer) {
       s.feePlans,
       and(eq(s.feePlans.courseId, s.courses.id), eq(s.feePlans.academicYearId, ay.id)),
     )
-    .where(eq(s.courses.tenantId, viewer.tenantId))
+    .where(and(eq(s.courses.tenantId, viewer.tenantId), courseInScope(viewer, s.courses.id)))
     .orderBy(asc(s.courses.name));
   return { academicYear: ay, rows };
 }
@@ -713,7 +726,7 @@ export async function saveFeePlan(
   const [course] = await db
     .select({ id: s.courses.id, name: s.courses.name })
     .from(s.courses)
-    .where(and(eq(s.courses.id, input.courseId), eq(s.courses.tenantId, viewer.tenantId)));
+    .where(and(eq(s.courses.id, input.courseId), eq(s.courses.tenantId, viewer.tenantId), courseInScope(viewer, s.courses.id)));
   if (!course) throw new RegistrationError("Curso não encontrado.");
   await db
     .insert(s.feePlans)

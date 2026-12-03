@@ -7,7 +7,7 @@ import {
   StudentTopBar,
 } from "@/components/student-nav";
 import { getViewer } from "@/lib/auth";
-import { countUnread, getStudentProfile } from "@/lib/dal/student";
+import { applyStudentFeeRules, countUnread, getStudentProfile } from "@/lib/dal/student";
 
 async function Brand() {
   const viewer = await getViewer();
@@ -19,6 +19,8 @@ async function Brand() {
 async function UnreadBadge() {
   const viewer = await getViewer();
   if (!viewer) return null;
+  // Reminders and late fees appear as notifications on any page, not only Propinas.
+  await applyStudentFeeRules(viewer);
   const n = await countUnread(viewer);
   if (!n) return null;
   return (

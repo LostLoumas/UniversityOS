@@ -19,6 +19,7 @@ const LABELS = {
   pautaVisibility: "Pautas",
   paymentReminderDays: "Aviso de pagamento",
   lateFeePercent: "Multa por atraso",
+  lateFeeFrom: "Início das multas",
 };
 
 const VISIBILITY = [
@@ -108,9 +109,35 @@ export default async function SettingsPage() {
           </div>
         </FormSection>
 
-        {/* Not editable yet: no reminder or late-fee feature uses them. Kept as they are. */}
-        <input type="hidden" name="paymentReminderDays" value={inst.settings.paymentReminderDays} />
-        <input type="hidden" name="lateFeePercent" value={inst.settings.lateFeePercent} />
+        <FormSection
+          title="Propinas"
+          description="Avisos e multas aparecem nas notificações do estudante e na sua conta corrente. A multa é cobrada uma vez por propina, como uma prestação própria."
+        >
+          <FormField label="Aviso de pagamento" hint="Dias antes do prazo. 0 desliga os avisos.">
+            <div className="flex items-center gap-2">
+              <input name="paymentReminderDays" className="field w-24 tabular" inputMode="numeric" defaultValue={inst.settings.paymentReminderDays} />
+              <span className="text-[14px] text-ink-2">dias antes</span>
+            </div>
+          </FormField>
+          <FormField label="Multa por atraso" hint="Sobre o valor ainda em dívida. 0 = sem multas.">
+            <div className="flex items-center gap-2">
+              <input
+                name="lateFeePercent"
+                className="field w-24 tabular"
+                inputMode="decimal"
+                defaultValue={String(inst.settings.lateFeePercent).replace(".", ",")}
+              />
+              <span className="text-[14px] text-ink-2">%</span>
+            </div>
+          </FormField>
+          <FormField
+            label="Multar propinas que vencem a partir de"
+            hint="Propinas com prazo anterior nunca são multadas. Obrigatório quando há multa."
+            className="sm:col-span-2"
+          >
+            <input type="date" name="lateFeeFrom" className="field w-56" defaultValue={inst.settings.lateFeeFrom ?? ""} />
+          </FormField>
+        </FormSection>
       </ActionForm>
     </>
   );

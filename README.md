@@ -106,10 +106,19 @@ The university administrator works at `/admin` (demo account *Administração*).
 
 Docentes and students have no permissions beyond their own portal: a docente edits only the pautas of disciplinas assigned to them.
 
-**University settings** (`/admin/definicoes`): name, NIF, contacts, address, the email domain for new accounts, and how classmates appear on published pautas.
+**Âmbito (scope)**: a docente, Secretaria or Tesouraria account can be limited to one faculty or one course, from the person's page or when creating the account. A limited person keeps only the permissions that make sense inside it (validate and publish pautas, register students, fee plans) and sees and changes only the pautas, students and fee plans of courses in that faculty or course. University-wide powers (the grading regulation and everything in Administração) are not available to a limited person, and an administrator is never limited. Submitted pautas are announced only to reviewers whose scope covers the course. The header shows the person's scope; the filters live in `src/lib/dal/scope.ts`.
+
+**University settings** (`/admin/definicoes`): name, NIF, contacts, address, the email domain for new accounts, how classmates appear on published pautas, and the payment reminder and late-fee rules (below).
 
 **Academic structure** (`/admin/estrutura`): faculties, departments and courses; each course's plano curricular by year and semester; the calendar (academic years, semesters, and which semester is current); and turmas. *Abrir disciplinas do plano* on a turma creates its offerings for the year's disciplinas, each with its pauta, and enrols the turma's students; running it again only adds what is missing. A docente is then assigned to each disciplina and is notified. Anything already in use (a course with students, a turma with disciplinas) can't be removed.
 
 **Activity log** (`/admin/actividade`): sign-ins and failed sign-in attempts, account activation, account and permission changes, student registration, structure and settings changes, and every pauta transition, newest first and filterable by kind. General events are stored in `audit_log`; pauta events come from `grade_audit_log` (first-time grade entry is left out of the general view).
 
-Not yet built: permissions scoped to one faculty or course (a granted permission applies to the whole university), and editing the payment reminder and late-fee settings, which nothing uses yet.
+### Payment reminders and late fees
+
+Set in *Definições → Propinas* (`src/lib/dal/fees.ts`):
+
+- **Reminder**: N days before a payment is due, the student gets one notice in the portal with the amount, date and payment reference. 0 turns reminders off.
+- **Late fee (multa)**: when a propina is still unpaid after its due date, a separate *Multa por atraso* charge of X% of what is still owed is added once, with its own reference (`MT` + the propina's reference), and the student is notified. A late fee is never itself fined. Late fees apply only to propinas due on or after the start date the administrator sets, so switching them on never fines old debts all at once; with no start date there are no late fees.
+
+The rules run when a student opens the portal, and for every student from a daily task: call `GET` or `POST /api/tarefas/propinas` with `Authorization: Bearer $CRON_SECRET` from any scheduler (the endpoint is disabled when `CRON_SECRET` is unset). Running it more than once a day, or at the same time as a student's page load, never duplicates a reminder or a fine.

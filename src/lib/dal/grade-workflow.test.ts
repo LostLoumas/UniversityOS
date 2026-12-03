@@ -118,7 +118,31 @@ describe("grade publication workflow", () => {
       "",
     );
 
+    // Two lecturers granted validation: one for the whole university, one limited to another faculty.
+    const db0 = await getDb();
+    const [otherFaculty] = await db0
+      .insert(schema.faculties)
+      .values({ tenantId: lecturer.tenantId, code: "FXT", name: "Faculdade de Teste" })
+      .returning();
+    await db0.update(schema.users).set({ grants: ["pautas.validar"] }).where(eq(schema.users.email, "joaquim.lutonda@unipalanca.test"));
+    await db0
+      .update(schema.users)
+      .set({ grants: ["pautas.validar"], scopeFacultyId: otherFaculty.id })
+      .where(eq(schema.users.email, "isabel.cassoma@unipalanca.test"));
+
     await submitSheet(lecturer, sheetId);
+    const told = async (email: string) => {
+      const [u] = await db0.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email));
+      const n = await db0
+        .select()
+        .from(schema.notifications)
+        .where(and(eq(schema.notifications.userId, u.id), eq(schema.notifications.title, "Pauta para validação")));
+      return n.length > 0;
+    };
+    expect(await told("academico@unipalanca.test")).toBe(true);
+    expect(await told("joaquim.lutonda@unipalanca.test")).toBe(true);
+    expect(await told("isabel.cassoma@unipalanca.test")).toBe(false); // outside her âmbito
+
     await expect(publishSheet(reviewer, sheetId)).rejects.toThrow(/validadas/); // can't skip validation
     await expect(validateSheet(lecturer, sheetId)).rejects.toThrow(/permissão/); // lecturer can't validate
 

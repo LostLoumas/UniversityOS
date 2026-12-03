@@ -21,6 +21,9 @@ export type Viewer = {
   email: string;
   /** Permissions granted on top of the role (see src/lib/permissions.ts). */
   grants?: string[];
+  /** Âmbito: set when the person is limited to one faculty or course. */
+  scopeFacultyId?: string | null;
+  scopeCourseId?: string | null;
 };
 
 export { hashPassword, verifyPassword } from "./password";
@@ -67,6 +70,8 @@ export const getViewer = cache(async (): Promise<Viewer | null> => {
       fullName: schema.users.fullName,
       email: schema.users.email,
       grants: schema.users.grants,
+      scopeFacultyId: schema.users.scopeFacultyId,
+      scopeCourseId: schema.users.scopeCourseId,
     })
     .from(schema.sessions)
     .innerJoin(schema.users, eq(schema.users.id, schema.sessions.userId))

@@ -9,6 +9,7 @@ import {
   issueAccessCode,
   saveInstitution,
   setGrants,
+  setScope,
   setUserStatus,
 } from "@/lib/dal/admin";
 import type { FormState } from "@/lib/form-state";
@@ -29,7 +30,7 @@ async function run(fn: () => Promise<unknown>, ok: string): Promise<FormState> {
 
 /* ───────────── New staff account ───────────── */
 
-export type StaffValues = Record<"fullName" | "emailLocal" | "role" | "phone" | "biNumber" | "departmentId" | "academicTitle" | "staffNumber", string>;
+export type StaffValues = Record<"fullName" | "emailLocal" | "role" | "phone" | "biNumber" | "departmentId" | "academicTitle" | "staffNumber" | "scope", string>;
 
 export type CreateStaffState = {
   values?: StaffValues;
@@ -57,6 +58,7 @@ export async function createStaffAction(_: CreateStaffState, form: FormData): Pr
     departmentId: str(form, "departmentId"),
     academicTitle: str(form, "academicTitle"),
     staffNumber: str(form, "staffNumber"),
+    scope: str(form, "scope"),
   };
   try {
     const c = await createStaffUser(viewer, { ...values, grants: form.getAll("grants").map(String) });
@@ -88,6 +90,16 @@ export async function changeRoleAction(userId: string, _: FormState, form: FormD
 export async function setGrantsAction(userId: string, _: FormState, form: FormData): Promise<FormState> {
   const viewer = await requirePermission("admin.utilizadores");
   return run(() => setGrants(viewer, userId, form.getAll("grants").map(String)), "Permissões guardadas.");
+}
+
+export async function setScopeAction(userId: string, _: FormState, form: FormData): Promise<FormState> {
+  const viewer = await requirePermission("admin.utilizadores");
+  let name: string | null = null;
+  const result = await run(async () => {
+    name = await setScope(viewer, userId, str(form, "scope"));
+  }, "Âmbito guardado.");
+  if (result.ok) result.ok = name ? `Âmbito guardado: ${name}.` : "Âmbito guardado: toda a universidade.";
+  return result;
 }
 
 export async function suspendAction(userId: string, _: FormState, form: FormData): Promise<FormState> {
@@ -134,8 +146,9 @@ export async function saveInstitutionAction(_: FormState, form: FormData): Promi
       municipality: str(form, "municipality"),
       address: str(form, "address"),
       pautaVisibility: str(form, "pautaVisibility"),
-      paymentReminderDays: Number(str(form, "paymentReminderDays")),
-      lateFeePercent: Number(str(form, "lateFeePercent").replace(",", ".")),
+      paymentReminderDays: Number(str(form, "paymentReminderDays") || "0"),
+      lateFeePercent: Number(str(form, "lateFeePercent").replace(",", ".") || "0"),
+      lateFeeFrom: str(form, "lateFeeFrom"),
     });
   }, "Definições guardadas.");
   if (result.ok && changed.length === 0) return { ok: "Nada a alterar.", at: Date.now() };
