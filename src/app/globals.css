@@ -230,4 +230,25 @@
     box-shadow: none;
     border: 0;
   }
+  /* Registration slips keep their outline on paper, and never split across pages. */
+  .slip {
+    border: 1px solid #c9cdc6;
+    break-inside: avoid;
+    margin-bottom: 1.5rem;
+  }
+  .slip-stub {
+    background: white;
+  }
+  /* When a page holds a .print-focus block, only that block is printed. */
+  body:has(.print-focus) * {
+    visibility: hidden;
+  }
+  body:has(.print-focus) .print-focus,
+  body:has(.print-focus) .print-focus * {
+    visibility: visible;
+  }
+  .print-focus {
+    position: absolute;
+    inset: 0 0 auto 0;
+  }
 }

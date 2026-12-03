@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState } from "react";
 import { loginAction, type LoginState } from "@/app/actions/auth";
 
@@ -35,6 +36,12 @@ export function LoginForm({ demo }: { demo: Demo[] }) {
         <button className="btn btn-primary w-full" disabled={pending}>
           {pending ? "A entrar…" : "Entrar"}
         </button>
+        <p className="text-center text-[14px] text-ink-2">
+          Primeiro acesso?{" "}
+          <Link href="/ativar" className="font-semibold text-rio hover:text-rio-deep">
+            Activar conta com o código da secretaria
+          </Link>
+        </p>
       </form>
 
       {demo.length > 0 && (

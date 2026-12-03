@@ -8,6 +8,13 @@
       "when": 1796263770674,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796266212019,
+      "tag": "0001_student_registration",
+      "breakpoints": true
     }
   ]
 }

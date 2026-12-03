@@ -24,7 +24,13 @@ export async function loginAction(_: LoginState, form: FormData): Promise<LoginS
     .where(and(eq(schema.institutions.slug, TENANT_SLUG), eq(schema.users.email, email)))
     .limit(1);
 
-  if (!row || !(await verifyPassword(password, row.user.passwordHash))) {
+  if (row && row.user.passwordHash === null) {
+    return {
+      error: "Esta conta ainda não foi activada. Use o código de activação que recebeu na secretaria.",
+      email,
+    };
+  }
+  if (!row?.user.passwordHash || !(await verifyPassword(password, row.user.passwordHash))) {
     return { error: "Email ou palavra-passe incorrectos.", email };
   }
   await createSession(row.user.id, row.user.tenantId);

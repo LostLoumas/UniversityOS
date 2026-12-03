@@ -35,6 +35,7 @@ export async function seed(db: DB) {
       shortName: "UniPalanca",
       nif: "5417000000",
       email: "secretaria@unipalanca.test",
+      emailDomain: "unipalanca.test",
       phone: "+244222000000",
       province: "Luanda",
       municipality: "Talatona",
@@ -85,6 +86,12 @@ export async function seed(db: DB) {
       { tenantId, academicYearId: ay26.id, number: 2, label: "2.º Semestre", startsOn: "2027-03-08", endsOn: "2027-07-30" },
     ])
     .returning();
+
+  /* Fee plans — propina 48 500 Kz/mês, 10 prestações (Outubro a Julho) */
+  await db.insert(s.feePlans).values([
+    { tenantId, courseId: ei.id, academicYearId: ay25.id, enrollmentFeeCents: 35_000_00, monthlyFeeCents: 48_500_00, firstMonth: "2025-10" },
+    { tenantId, courseId: ei.id, academicYearId: ay26.id, enrollmentFeeCents: 25_000_00, monthlyFeeCents: 48_500_00, firstMonth: "2026-10" },
+  ]);
 
   const curriculum: [code: string, name: string, year: number, sem: number, credits: number][] = [
     ["EI101", "Matemática", 1, 1, 6],
@@ -243,6 +250,33 @@ export async function seed(db: DB) {
 
   await db.insert(s.offeringEnrollments).values(
     offerings.flatMap((o) => students.map((st) => ({ tenantId, offeringId: o.id, studentId: st.id }))),
+  );
+
+  /* 2026/2027 first-year intake: turmas ready, no students yet (the Secretaria registers them). */
+  const intake = await db
+    .insert(s.classGroups)
+    .values([
+      { tenantId, courseId: ei.id, academicYearId: ay26.id, yearOfStudy: 1, code: "EI1-M1", shift: "manha" },
+      { tenantId, courseId: ei.id, academicYearId: ay26.id, yearOfStudy: 1, code: "EI1-N1", shift: "noite", regime: "pos_laboral" },
+    ])
+    .returning();
+  const intakeOfferings = await db
+    .insert(s.offerings)
+    .values(
+      intake.flatMap((cg) =>
+        ["EI101", "EI102", "EI103", "EI104", "EI105"].map((code, i) => ({
+          tenantId,
+          disciplineId: disc(code).id,
+          semesterId: s26a.id,
+          classGroupId: cg.id,
+          lecturerId: lecturers[(i + 1) % 3].id,
+        })),
+      ),
+    )
+    .returning();
+  // Empty pautas, so lecturers see them as soon as students enrol.
+  await db.insert(s.gradeSheets).values(
+    intakeOfferings.map((o) => ({ tenantId, offeringId: o.id, epoch: "normal" as const, status: "rascunho" as const, gradingSchemeId: scheme.id })),
   );
 
   /* Grades: pautas in every stage of the workflow */

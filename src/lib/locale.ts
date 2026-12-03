@@ -90,6 +90,21 @@ export function todayInLuanda(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE }).format(now);
 }
 
+/** "15/03/2005" → "2005-03-15", or null when it isn't a real calendar date. */
+export function parseDateDMY(input: string): string | null {
+  const m = input.trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  if (!m) return null;
+  const [d, mo, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(Date.UTC(y, mo - 1, d));
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return null;
+  return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+/** Lower-case, accent-free form for tolerant comparisons ("Huíla" = "huila"). */
+export function fold(value: string) {
+  return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").trim().toLowerCase();
+}
+
 /** ISO weekday in Luanda: 1 = segunda … 7 = domingo. */
 export function weekdayInLuanda(now = new Date()) {
   const short = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: TIME_ZONE }).format(now);

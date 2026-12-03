@@ -19,13 +19,13 @@ Open http://localhost:3000. With no `DATABASE_URL`, the app runs an embedded Pos
 | Docente | `docente@unipalanca.test` | `/docente` |
 | Área Académica | `academico@unipalanca.test` | `/academico` |
 
-All demo accounts share the password in `src/db/seed.ts` (`DEMO_PASSWORD`). Reset the demo data with `npm run db:reset` (stop the dev server first).
+All demo accounts share the password in `src/db/seed.ts` (`DEMO_PASSWORD`). Reset the demo data with `npm run db:reset` (stop the dev server first). If your `.data/pglite` was created before student registration existed, reset it once: the migration adds the new tables, but the demo fee plans and first-year turmas come from the seed.
 
 For production, set `DATABASE_URL` to a PostgreSQL database; migrations run on start and no demo data is seeded (`SEED_DEMO` only applies to the embedded database). Demo accounts are hidden on the sign-in page unless `DEMO_MODE=true`.
 
 ## Scripts
 
-- `npm test`: grading engine unit tests, plus the grade workflow integration tests against an in-memory database
+- `npm test`: unit tests (grading engine, registration rules, CSV parsing), plus integration tests for the grade workflow and for student registration and activation, against an in-memory database
 - `npm run typecheck`, `npm run lint`, `npm run build`
 - `npm run db:generate`: create a migration after editing `src/db/schema.ts`
 
@@ -68,3 +68,17 @@ rascunho ──submit──▶ submetida ──validate──▶ validada ──
 Every grade edit and every transition is written to `grade_audit_log` (user, timestamp, old and new value, reason) and shown on the lecturer and reviewer screens.
 
 How classmates appear on a published pauta is a per-university setting (`pautaVisibility`): full names, student numbers only (the default), or only the student's own row.
+
+### Student registration and account activation
+
+Students don't sign themselves up: the Secretaria Académica registers them (`/academico/estudantes`), and each student then activates their own account.
+
+1. **Register one student** (`/academico/estudantes/novo`): identification (name, BI, birth date), contact and address, course, year, turma and regime. The system assigns the student number (`<ano de ingresso><sequência>`, e.g. `20260001`, from a per-year counter that skips numbers already taken), creates the institutional email (`nome.apelido@<domínio>`, numbered when two students share a name), enrols the student in the turma's disciplines and, if ticked, issues the matrícula and the monthly propinas from the course's fee plan, starting with the current month.
+2. **Import a spreadsheet** (`/academico/estudantes/importar`): download the template, fill one row per student in Excel, save as CSV (`;` or `,`, UTF-8 or Windows-1252 both work). The preview checks every row (invalid BI, impossible dates, unknown course or turma, turma from another year, BI already registered or repeated in the file) before anything is saved. Valid rows are then registered in one transaction: all of them or none.
+3. **Hand over the slip**: each registration prints a *Comprovativo de matrícula* with a tear-off stub holding an 8-character activation code (no look-alike characters). The code is shown once; the database keeps only its SHA-256 hash. It expires after 72 hours and locks after 5 wrong attempts.
+4. **Activate** (`/ativar`, linked from the sign-in page): the student enters their student number (or institutional email), BI and code, and chooses a password. Errors don't reveal whether an account exists until the BI matches. On success the student is signed in.
+5. **Lost slip or forgotten password**: on the student's record, *Gerar novo código* / *Repor acesso* issues a new code and revokes the previous one; activating it replaces the password and signs out other sessions.
+
+An account that has not been activated has no password at all (`users.password_hash` is null), so it cannot be signed in to. Fee plans per course and academic year are edited at `/academico/propinas` (also open to the finance role); changing a plan does not alter invoices already issued.
+
+Set `PUBLIC_URL` to the portal's address so the slips print it; otherwise the address of the current request is used.

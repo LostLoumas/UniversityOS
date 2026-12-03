@@ -13,6 +13,8 @@ export default function AcademicLayout({ children }: LayoutProps<"/academico">) 
       area="Área Académica"
       links={[
         { href: "/academico", label: "Pautas", exact: true, also: "/academico/pautas" },
+        { href: "/academico/estudantes", label: "Estudantes" },
+        { href: "/academico/propinas", label: "Propinas" },
         { href: "/academico/regulamento", label: "Regulamento" },
       ]}
     >

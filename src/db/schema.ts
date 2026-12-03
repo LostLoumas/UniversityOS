@@ -12,6 +12,7 @@ import {
   bigint,
   boolean,
   date,
+  integer,
   index,
 
   jsonb,
@@ -139,6 +140,8 @@ export const institutions = pgTable("institutions", {
   email: text("email"),
   phone: text("phone"),
   website: text("website"),
+  /** Domain for institutional student emails, e.g. "unipalanca.ao". */
+  emailDomain: text("email_domain"),
   province: text("province"),
   municipality: text("municipality"),
   address: text("address"),
@@ -317,7 +320,9 @@ export const users = pgTable(
     id: id(),
     tenantId: tenantId(),
     email: text("email").notNull(),
-    passwordHash: text("password_hash").notNull(),
+    /** Null until the user activates the account with a one-time code. */
+    passwordHash: text("password_hash"),
+    personalEmail: text("personal_email"),
     fullName: text("full_name").notNull(),
     role: userRole("role").notNull(),
     phone: text("phone"), // E.164, +244…
@@ -332,7 +337,12 @@ export const users = pgTable(
     street: text("street"),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("users_tenant_email_uq").on(t.tenantId, t.email)],
+  (t) => [
+    uniqueIndex("users_tenant_email_uq").on(t.tenantId, t.email),
+    uniqueIndex("users_tenant_bi_uq")
+      .on(t.tenantId, t.biNumber)
+      .where(sql`${t.biNumber} is not null`),
+  ],
 );
 
 export const students = pgTable(
@@ -352,6 +362,8 @@ export const students = pgTable(
     regime: studyRegime("regime").notNull().default("regular"),
     status: enrollmentStatus("status").notNull().default("matriculado"),
     admissionYear: smallint("admission_year").notNull(),
+    registeredBy: uuid("registered_by").references(() => users.id),
+    registeredAt: timestamp("registered_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex("students_tenant_number_uq").on(t.tenantId, t.studentNumber),
@@ -659,6 +671,64 @@ export const academicDocuments = pgTable(
     issuedAt: timestamp("issued_at", { withTimezone: true }),
   },
   (t) => [index("documents_tenant_student_idx").on(t.tenantId, t.studentId)],
+);
+
+/**
+ * Propinas e emolumentos for one course in one academic year. Registration
+ * generates the student's invoices from this plan.
+ */
+export const feePlans = pgTable(
+  "fee_plans",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    courseId: uuid("course_id")
+      .notNull()
+      .references(() => courses.id),
+    academicYearId: uuid("academic_year_id")
+      .notNull()
+      .references(() => academicYears.id),
+    enrollmentFeeCents: bigint("enrollment_fee_cents", { mode: "number" }).notNull(),
+    monthlyFeeCents: bigint("monthly_fee_cents", { mode: "number" }).notNull(),
+    /** First month with a propina, "YYYY-MM". */
+    firstMonth: text("first_month").notNull(),
+    instalments: smallint("instalments").notNull().default(10),
+    /** Day of the month each propina is due. */
+    dueDay: smallint("due_day").notNull().default(10),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("fee_plans_course_year_uq").on(t.tenantId, t.courseId, t.academicYearId)],
+);
+
+/** One-time codes a new user exchanges for a password. Only a hash is stored. */
+export const accountActivations = pgTable(
+  "account_activations",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    failedAttempts: smallint("failed_attempts").notNull().default(0),
+    createdBy: uuid("created_by").references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [index("account_activations_user_idx").on(t.tenantId, t.userId)],
+);
+
+/** Per-tenant sequences, e.g. student numbers per admission year. */
+export const counters = pgTable(
+  "counters",
+  {
+    tenantId: tenantId(),
+    name: text("name").notNull(),
+    value: integer("value").notNull().default(0),
+  },
+  (t) => [uniqueIndex("counters_pk").on(t.tenantId, t.name)],
 );
 
 export const sessions = pgTable("sessions", {
