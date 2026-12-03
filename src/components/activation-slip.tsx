@@ -2,6 +2,13 @@ import { formatDateTime, ordinalYear } from "@/lib/locale";
 
 export type SlipInstitution = { name: string; shortName: string; phone: string | null };
 
+type SlipStaff = {
+  fullName: string;
+  email: string;
+  roleLabel: string;
+  staffNumber: string | null;
+};
+
 type SlipStudent = {
   fullName: string;
   studentNumber: string;
@@ -18,6 +25,7 @@ type SlipStudent = {
  */
 export function ActivationSlip({
   student,
+  staff,
   code,
   expiresAt,
   institution,
@@ -25,6 +33,7 @@ export function ActivationSlip({
   reissue = false,
 }: {
   student: SlipStudent | null;
+  staff?: SlipStaff;
   code: string;
   expiresAt: string;
   institution: SlipInstitution;
@@ -63,9 +72,28 @@ export function ActivationSlip({
         </div>
       )}
 
+      {staff && (
+        <div className="px-6 pt-6 pb-5">
+          <p className="eyebrow">{institution.name}</p>
+          <h2 className="mt-1 font-display text-[22px] leading-tight font-medium">
+            {reissue ? "Novo código de acesso" : "Acesso ao portal"}
+          </h2>
+          <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-3 text-[14px] sm:grid-cols-4">
+            <Item label="Nome" wide>
+              {staff.fullName}
+            </Item>
+            <Item label="Função">{staff.roleLabel}</Item>
+            <Item label="N.º de funcionário">{staff.staffNumber ?? "—"}</Item>
+            <Item label="Email institucional (para entrar)" wide>
+              <span className="font-mono text-[13px]">{staff.email}</span>
+            </Item>
+          </dl>
+        </div>
+      )}
+
       <div className="slip-stub relative border-t-2 border-dashed border-line-strong bg-canvas/60 px-6 pt-5 pb-6">
         <span aria-hidden className="no-print absolute -top-3 left-6 bg-surface px-1.5 text-[11px] text-ink-3">
-          ✂ entregar ao estudante
+          ✂ entregar {staff ? "ao titular" : "ao estudante"}
         </span>
         <div className="flex flex-wrap items-end justify-between gap-5">
           <div>
@@ -92,7 +120,9 @@ export function ActivationSlip({
             <li>
               Abra <b className="font-mono text-[12px] text-ink">{origin.replace(/^https?:\/\//, "")}/ativar</b>
             </li>
-            <li>Indique o n.º de estudante, o n.º do BI e este código.</li>
+            <li>
+              Indique {staff ? "o email institucional" : "o n.º de estudante"}, o n.º do BI e este código.
+            </li>
             <li>Escolha a sua palavra-passe. Não a partilhe com ninguém.</li>
           </ol>
         </div>

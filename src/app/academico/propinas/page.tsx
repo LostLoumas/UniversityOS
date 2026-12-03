@@ -1,4 +1,4 @@
-import { requireRole } from "@/lib/auth";
+import { requirePermission } from "@/lib/auth";
 import { listFeePlans } from "@/lib/dal/registration";
 import { Card, CardHeader, EmptyState, PageHeader, Pill } from "@/components/ui";
 import { FeePlanForm } from "./fee-plan-form";
@@ -6,7 +6,7 @@ import { FeePlanForm } from "./fee-plan-form";
 export const metadata = { title: "Propinas · Área Académica" };
 
 export default async function FeePlansPage() {
-  const viewer = await requireRole("academic_admin", "institution_admin", "finance");
+  const viewer = await requirePermission("propinas.editar");
   const { academicYear, rows } = await listFeePlans(viewer);
 
   // The twelve months from the start of the academic year.

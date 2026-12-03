@@ -11,7 +11,17 @@ import {
 
 type Status = "rascunho" | "submetida" | "validada" | "publicada" | "devolvida";
 
-export function ReviewActions({ sheetId, status }: { sheetId: string; status: Status }) {
+export function ReviewActions({
+  sheetId,
+  status,
+  canValidate,
+  canPublish,
+}: {
+  sheetId: string;
+  status: Status;
+  canValidate: boolean;
+  canPublish: boolean;
+}) {
   const [pending, start] = useTransition();
   const [result, setResult] = useState<ActionResult>({});
   const [returning, setReturning] = useState(false);
@@ -27,17 +37,17 @@ export function ReviewActions({ sheetId, status }: { sheetId: string; status: St
       }
     });
 
-  const canReturn = status === "submetida" || status === "validada";
+  const canReturn = canValidate && (status === "submetida" || status === "validada");
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
-        {status === "submetida" && (
+        {status === "submetida" && canValidate && (
           <button className="btn btn-primary" disabled={pending} onClick={() => run(() => validateSheetAction(sheetId))}>
             <Check className="size-4" /> Validar pauta
           </button>
         )}
-        {status === "validada" && (
+        {status === "validada" && canPublish && (
           <button className="btn btn-primary" disabled={pending} onClick={() => run(() => publishSheetAction(sheetId))}>
             <Send className="size-4" /> Publicar pauta
           </button>

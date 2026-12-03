@@ -1,5 +1,5 @@
 import { Download } from "lucide-react";
-import { requireRole } from "@/lib/auth";
+import { requirePermission } from "@/lib/auth";
 import { getInstitutionHeader, getRegistrationContext } from "@/lib/dal/registration";
 import { siteOrigin } from "@/lib/origin";
 import { PageHeader, TextLink } from "@/components/ui";
@@ -10,7 +10,7 @@ import { ImportFlow } from "./import-flow";
 export const metadata = { title: "Importar estudantes" };
 
 export default async function ImportStudentsPage() {
-  const viewer = await requireRole("academic_admin", "institution_admin");
+  const viewer = await requirePermission("estudantes.registar");
   const [ctx, institution, origin] = await Promise.all([
     getRegistrationContext(viewer),
     getInstitutionHeader(viewer),

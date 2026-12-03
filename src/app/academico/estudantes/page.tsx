@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { FileSpreadsheet, Search, UserPlus } from "lucide-react";
-import { requireRole } from "@/lib/auth";
+import { requirePermission } from "@/lib/auth";
 import { listStudents } from "@/lib/dal/registration";
 import { Card, EmptyState, PageHeader, Pill } from "@/components/ui";
 import { formatDate, ordinalYear } from "@/lib/locale";
@@ -8,7 +8,7 @@ import { formatDate, ordinalYear } from "@/lib/locale";
 export const metadata = { title: "Estudantes · Área Académica" };
 
 export default async function StudentsPage({ searchParams }: PageProps<"/academico/estudantes">) {
-  const viewer = await requireRole("academic_admin", "institution_admin");
+  const viewer = await requirePermission("estudantes.registar");
   const { q } = await searchParams;
   const term = typeof q === "string" ? q : "";
   const students = await listStudents(viewer, term);

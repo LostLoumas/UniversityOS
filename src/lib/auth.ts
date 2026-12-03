@@ -6,6 +6,7 @@ import { io } from "next/cache";
 import { redirect } from "next/navigation";
 import { and, eq, gt } from "drizzle-orm";
 import { getDb, schema } from "@/db";
+import { canAny, homeFor, type Permission } from "@/lib/permissions";
 
 const COOKIE = "uos_session";
 const SESSION_DAYS = 7;
@@ -18,6 +19,8 @@ export type Viewer = {
   role: Role;
   fullName: string;
   email: string;
+  /** Permissions granted on top of the role (see src/lib/permissions.ts). */
+  grants?: string[];
 };
 
 export { hashPassword, verifyPassword } from "./password";
@@ -63,6 +66,7 @@ export const getViewer = cache(async (): Promise<Viewer | null> => {
       role: schema.users.role,
       fullName: schema.users.fullName,
       email: schema.users.email,
+      grants: schema.users.grants,
     })
     .from(schema.sessions)
     .innerJoin(schema.users, eq(schema.users.id, schema.sessions.userId))
@@ -70,6 +74,7 @@ export const getViewer = cache(async (): Promise<Viewer | null> => {
       and(
         eq(schema.sessions.id, hashToken(token)),
         eq(schema.sessions.tenantId, schema.users.tenantId),
+        eq(schema.users.status, "activo"),
         gt(schema.sessions.expiresAt, new Date()),
       ),
     )
@@ -81,14 +86,22 @@ export const HOME_BY_ROLE: Record<Role, string> = {
   student: "/estudante",
   lecturer: "/docente",
   academic_admin: "/academico",
-  finance: "/academico",
-  institution_admin: "/academico",
+  finance: "/academico/propinas",
+  institution_admin: "/admin",
 };
 
 /** Require a signed-in user with one of `roles`; otherwise redirect. */
 export async function requireRole(...roles: Role[]): Promise<Viewer> {
   const viewer = await getViewer();
   if (!viewer) redirect("/entrar");
-  if (roles.length && !roles.includes(viewer.role)) redirect(HOME_BY_ROLE[viewer.role]);
+  if (roles.length && !roles.includes(viewer.role)) redirect(homeFor(viewer));
+  return viewer;
+}
+
+/** Require a signed-in user holding at least one of `permissions`; otherwise redirect home. */
+export async function requirePermission(...permissions: Permission[]): Promise<Viewer> {
+  const viewer = await getViewer();
+  if (!viewer) redirect("/entrar");
+  if (!canAny(viewer, permissions)) redirect(homeFor(viewer));
   return viewer;
 }

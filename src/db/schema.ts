@@ -335,6 +335,10 @@ export const users = pgTable(
     municipality: text("municipality"),
     neighbourhood: text("neighbourhood"), // Bairro / Comuna
     street: text("street"),
+    /** Suspended users cannot sign in; their sessions are ended on suspension. */
+    status: text("status").$type<"activo" | "suspenso">().notNull().default("activo"),
+    /** Permissions granted on top of the role defaults (see src/lib/permissions.ts). */
+    grants: jsonb("grants").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
     createdAt: createdAt(),
   },
   (t) => [
@@ -740,3 +744,28 @@ export const sessions = pgTable("sessions", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   createdAt: createdAt(),
 });
+
+/**
+ * Activity log for everything outside grade entry (which has its own
+ * grade_audit_log): sign-ins, registrations, user and permission changes,
+ * settings and academic structure. Append-only.
+ */
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    /** Null for events without a signed-in user, e.g. a failed sign-in. */
+    actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    action: text("action").notNull(), // e.g. "utilizador.criado"
+    entityType: text("entity_type"),
+    entityId: text("entity_id"),
+    summary: text("summary").notNull(),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("audit_log_tenant_time_idx").on(t.tenantId, t.createdAt),
+    index("audit_log_entity_idx").on(t.tenantId, t.entityType, t.entityId),
+  ],
+);

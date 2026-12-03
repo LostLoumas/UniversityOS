@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { requireRole } from "@/lib/auth";
+import { requirePermission } from "@/lib/auth";
 import { getInstitutionHeader, getStudentForSecretaria } from "@/lib/dal/registration";
 import { siteOrigin } from "@/lib/origin";
 import { Card, CardHeader, PageHeader, Pill, TextLink } from "@/components/ui";
@@ -19,7 +19,7 @@ import { ReissueCode } from "./reissue";
 export const metadata = { title: "Ficha do estudante" };
 
 export default async function StudentRecordPage({ params }: PageProps<"/academico/estudantes/[id]">) {
-  const viewer = await requireRole("academic_admin", "institution_admin");
+  const viewer = await requirePermission("estudantes.registar");
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
   const [rec, institution, origin] = await Promise.all([

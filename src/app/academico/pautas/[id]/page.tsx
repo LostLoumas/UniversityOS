@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
-import { requireRole } from "@/lib/auth";
+import { requirePermission } from "@/lib/auth";
 import { getSheetDetail, WorkflowError } from "@/lib/dal/grade-workflow";
 import { Card, CardHeader, GradeValue, PageHeader, ResultPill, Stat } from "@/components/ui";
 import { AuditLog, WorkflowTrack } from "@/components/sheet-parts";
@@ -10,11 +10,12 @@ import { RulesNote } from "@/components/grades-table";
 import { computeOutcome, isPassing } from "@/lib/grading";
 import { EPOCH_LABEL, formatDateTime } from "@/lib/locale";
 import { ReviewActions } from "./review-actions";
+import { can } from "@/lib/permissions";
 
 export const metadata = { title: "Rever pauta" };
 
 export default async function ReviewSheetPage({ params }: PageProps<"/academico/pautas/[id]">) {
-  const viewer = await requireRole("academic_admin", "institution_admin");
+  const viewer = await requirePermission("pautas.validar", "pautas.publicar");
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
   const detail = await getSheetDetail(viewer, id).catch((e) => {
@@ -49,7 +50,12 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
 
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <WorkflowTrack status={sheet.status} />
-        <ReviewActions sheetId={sheet.id} status={sheet.status} />
+        <ReviewActions
+          sheetId={sheet.id}
+          status={sheet.status}
+          canValidate={can(viewer, "pautas.validar")}
+          canPublish={can(viewer, "pautas.publicar")}
+        />
       </div>
 
       <Card className="mb-4 grid grid-cols-2 gap-5 p-5 md:grid-cols-4">

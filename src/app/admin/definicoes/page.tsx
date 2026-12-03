@@ -1,0 +1,117 @@
+import { requirePermission } from "@/lib/auth";
+import { getInstitution } from "@/lib/dal/admin";
+import { saveInstitutionAction } from "@/app/actions/admin";
+import { ActionForm } from "@/components/action-form";
+import { FormField, FormSection } from "@/components/form-field";
+import { PageHeader } from "@/components/ui";
+import { PROVINCES } from "@/lib/locale";
+
+export const metadata = { title: "Definições · Administração" };
+
+const LABELS = {
+  name: "Nome",
+  shortName: "Sigla",
+  nif: "NIF",
+  email: "Email",
+  phone: "Telefone",
+  emailDomain: "Domínio de email",
+  province: "Província",
+  pautaVisibility: "Pautas",
+  paymentReminderDays: "Aviso de pagamento",
+  lateFeePercent: "Multa por atraso",
+};
+
+const VISIBILITY = [
+  { value: "numero", label: "Só o n.º de estudante", hint: "Os colegas aparecem pelo número. Recomendado." },
+  { value: "nome", label: "Nome completo", hint: "Como na pauta afixada em papel." },
+  { value: "apenas_proprio", label: "Só a própria linha", hint: "Cada estudante vê apenas a sua nota." },
+] as const;
+
+export default async function SettingsPage() {
+  const viewer = await requirePermission("admin.definicoes");
+  const inst = await getInstitution(viewer);
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Administração"
+        title="Definições da universidade"
+        description="Identificação usada em pautas, recibos e comprovativos, e regras gerais do portal."
+      />
+      <ActionForm action={saveInstitutionAction} submitLabel="Guardar definições" fieldLabels={LABELS} className="card rise" footerClassName="px-5 py-5 md:px-6">
+        <FormSection title="Identificação" description="Aparece no cabeçalho de documentos e comprovativos.">
+          <FormField label="Nome" className="sm:col-span-2">
+            <input name="name" className="field" defaultValue={inst.name} />
+          </FormField>
+          <FormField label="Sigla">
+            <input name="shortName" className="field" defaultValue={inst.shortName} />
+          </FormField>
+          <FormField label="NIF" required={false} hint="10 dígitos.">
+            <input name="nif" className="field font-mono" inputMode="numeric" defaultValue={inst.nif ?? ""} />
+          </FormField>
+        </FormSection>
+
+        <FormSection title="Contactos">
+          <FormField label="Email geral" required={false}>
+            <input name="email" type="email" className="field" defaultValue={inst.email ?? ""} />
+          </FormField>
+          <FormField label="Telefone" required={false}>
+            <input name="phone" className="field tabular" inputMode="tel" defaultValue={inst.phone ?? ""} />
+          </FormField>
+          <FormField label="Website" required={false} className="sm:col-span-2">
+            <input name="website" className="field" defaultValue={inst.website ?? ""} />
+          </FormField>
+          <FormField label="Província" required={false}>
+            <select name="province" className="field" defaultValue={inst.province ?? ""}>
+              <option value="">—</option>
+              {PROVINCES.map((p) => (
+                <option key={p}>{p}</option>
+              ))}
+            </select>
+          </FormField>
+          <FormField label="Município" required={false}>
+            <input name="municipality" className="field" defaultValue={inst.municipality ?? ""} />
+          </FormField>
+          <FormField label="Morada" required={false} className="sm:col-span-2">
+            <input name="address" className="field" defaultValue={inst.address ?? ""} />
+          </FormField>
+        </FormSection>
+
+        <FormSection title="Contas" description="Os emails institucionais de novos estudantes e funcionários usam este domínio. As contas existentes não mudam.">
+          <FormField label="Domínio de email" className="sm:col-span-2">
+            <div className="flex">
+              <span className="grid place-items-center rounded-l-[10px] border border-r-0 border-line-strong bg-sunken px-3 font-mono text-[13px] text-ink-2">
+                nome.apelido@
+              </span>
+              <input name="emailDomain" className="field rounded-l-none font-mono" defaultValue={inst.emailDomain ?? ""} placeholder="universidade.ao" />
+            </div>
+          </FormField>
+        </FormSection>
+
+        <FormSection title="Pautas publicadas" description="Como os colegas aparecem quando um estudante abre uma pauta.">
+          <div className="space-y-2 sm:col-span-2">
+            {VISIBILITY.map((o) => (
+              <label key={o.value} className="flex cursor-pointer gap-3 rounded-xl border border-line px-4 py-3 has-[:checked]:border-rio has-[:checked]:bg-rio-soft/50">
+                <input
+                  type="radio"
+                  name="pautaVisibility"
+                  value={o.value}
+                  defaultChecked={inst.settings.pautaVisibility === o.value}
+                  className="mt-1 accent-[var(--color-rio)]"
+                />
+                <span>
+                  <span className="block text-[14px] font-semibold">{o.label}</span>
+                  <span className="block text-[12px] text-ink-3">{o.hint}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </FormSection>
+
+        {/* Not editable yet: no reminder or late-fee feature uses them. Kept as they are. */}
+        <input type="hidden" name="paymentReminderDays" value={inst.settings.paymentReminderDays} />
+        <input type="hidden" name="lateFeePercent" value={inst.settings.lateFeePercent} />
+      </ActionForm>
+    </>
+  );
+}

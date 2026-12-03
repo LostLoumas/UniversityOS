@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
-import { requireRole } from "@/lib/auth";
+import { requirePermission } from "@/lib/auth";
 import { listAllSheets } from "@/lib/dal/grade-workflow";
 import { Card, EmptyState, PageHeader } from "@/components/ui";
 import { SheetStatusPill } from "@/components/sheet-parts";
@@ -18,16 +18,7 @@ const QUEUES = [
 type Queue = (typeof QUEUES)[number]["key"];
 
 export default async function AcademicHome({ searchParams }: PageProps<"/academico">) {
-  const viewer = await requireRole("academic_admin", "institution_admin", "finance");
-  if (viewer.role === "finance") {
-    return (
-      <Card>
-        <EmptyState title="Portal da tesouraria em preparação">
-          A gestão de pagamentos ainda não está disponível nesta versão.
-        </EmptyState>
-      </Card>
-    );
-  }
+  const viewer = await requirePermission("pautas.validar", "pautas.publicar");
   const { estado } = await searchParams;
   const sheets = await listAllSheets(viewer);
   const queue: Queue = QUEUES.some((q) => q.key === estado) ? (estado as Queue) : "submetida";

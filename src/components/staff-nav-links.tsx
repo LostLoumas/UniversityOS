@@ -11,7 +11,7 @@ export function StaffNavLinksLive({ links }: { links: NavLinkDef[] }) {
 
 export function StaffNavLinks({ links, pathname }: { links: NavLinkDef[]; pathname: string | null }) {
   return (
-    <nav className="flex gap-1 overflow-x-auto">
+    <nav className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
       {links.map((l) => {
         const active =
           pathname !== null &&

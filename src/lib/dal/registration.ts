@@ -4,6 +4,8 @@ import { and, asc, desc, eq, ilike, inArray, isNull, like, or, sql } from "drizz
 import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { hashPassword } from "@/lib/password";
+import { recordAudit } from "@/lib/audit";
+import { can } from "@/lib/permissions";
 import { fold, todayInLuanda } from "@/lib/locale";
 import {
   ACTIVATION_HOURS,
@@ -40,9 +42,8 @@ export class RegistrationError extends Error {
   }
 }
 
-const REGISTRARS = ["academic_admin", "institution_admin"] as const;
 function assertRegistrar(viewer: Viewer) {
-  if (!(REGISTRARS as readonly string[]).includes(viewer.role)) {
+  if (!can(viewer, "estudantes.registar")) {
     throw new RegistrationError("Só a secretaria académica pode registar estudantes.");
   }
 }
@@ -201,7 +202,7 @@ async function uniqueEmail(tx: Tx, tenantId: string, fullName: string, domain: s
   }
 }
 
-async function createActivation(tx: Tx, tenantId: string, userId: string, createdBy: string) {
+export async function createActivation(tx: Tx, tenantId: string, userId: string, createdBy: string) {
   const code = generateActivationCode();
   const expiresAt = new Date(Date.now() + ACTIVATION_HOURS * 3_600_000);
   await tx
@@ -395,6 +396,19 @@ export async function registerStudents(
         href: "/estudante/perfil",
       });
 
+      await recordAudit(
+        {
+          tenantId,
+          actorUserId: viewer.userId,
+          action: "estudante.registado",
+          entityType: "estudante",
+          entityId: student.id,
+          summary: `Registou ${r.fullName} (${studentNumber}) em ${course.name}`,
+          metadata: { studentNumber, invoices: invoicesCreated, viaImport: rows.length > 1 },
+        },
+        tx,
+      );
+
       results.push({
         studentId: student.id,
         fullName: r.fullName,
@@ -450,11 +464,26 @@ export async function reissueActivation(viewer: Viewer, studentId: string) {
   assertRegistrar(viewer);
   const db = await getDb();
   const [row] = await db
-    .select({ userId: s.students.userId })
+    .select({ userId: s.students.userId, name: s.users.fullName })
     .from(s.students)
+    .innerJoin(s.users, eq(s.users.id, s.students.userId))
     .where(and(eq(s.students.id, studentId), eq(s.students.tenantId, viewer.tenantId)));
   if (!row) throw new RegistrationError("Estudante não encontrado.");
-  return db.transaction((tx) => createActivation(tx, viewer.tenantId, row.userId, viewer.userId));
+  return db.transaction(async (tx) => {
+    const result = await createActivation(tx, viewer.tenantId, row.userId, viewer.userId);
+    await recordAudit(
+      {
+        tenantId: viewer.tenantId,
+        actorUserId: viewer.userId,
+        action: "acesso.codigo",
+        entityType: "utilizador",
+        entityId: row.userId,
+        summary: `Gerou um novo código de acesso para ${row.name}`,
+      },
+      tx,
+    );
+    return result;
+  });
 }
 
 export type ActivationInput = {
@@ -465,7 +494,7 @@ export type ActivationInput = {
   passwordConfirm: string;
 };
 
-const GENERIC = "Os dados não correspondem. Confirme o n.º de estudante, o BI e o código.";
+const GENERIC = "Os dados não correspondem. Confirme o n.º de estudante (ou email), o BI e o código.";
 
 /**
  * Exchange an activation code for a password. Returns the user to sign in.
@@ -540,6 +569,17 @@ export async function activateAccount(
     await tx.update(s.users).set({ passwordHash }).where(eq(s.users.id, user.id));
     await tx.update(s.accountActivations).set({ usedAt: new Date() }).where(eq(s.accountActivations.id, activation.id));
     await tx.delete(s.sessions).where(eq(s.sessions.userId, user.id)); // sign out old sessions after a reset
+    await recordAudit(
+      {
+        tenantId: inst.id,
+        actorUserId: user.id,
+        action: "auth.activacao",
+        entityType: "utilizador",
+        entityId: user.id,
+        summary: "Activou a conta e escolheu a palavra-passe",
+      },
+      tx,
+    );
   });
   return { ok: true, userId: user.id, tenantId: inst.id };
 }
@@ -638,10 +678,8 @@ export async function getStudentForSecretaria(viewer: Viewer, studentId: string)
 
 /* ───────────── Fee plans ───────────── */
 
-const FEE_EDITORS = ["academic_admin", "institution_admin", "finance"] as const;
-
 export async function listFeePlans(viewer: Viewer) {
-  if (!(FEE_EDITORS as readonly string[]).includes(viewer.role)) throw new RegistrationError("Sem permissão.");
+  if (!can(viewer, "propinas.editar")) throw new RegistrationError("Sem permissão.");
   const db = await getDb();
   const ay = await getCurrentAcademicYear(db, viewer.tenantId);
   if (!ay) return { academicYear: null, rows: [] };
@@ -668,12 +706,12 @@ export async function saveFeePlan(
     dueDay: number;
   },
 ) {
-  if (!(FEE_EDITORS as readonly string[]).includes(viewer.role)) throw new RegistrationError("Sem permissão.");
+  if (!can(viewer, "propinas.editar")) throw new RegistrationError("Sem permissão.");
   const db = await getDb();
   const ay = await getCurrentAcademicYear(db, viewer.tenantId);
   if (!ay) throw new RegistrationError("Não há ano lectivo actual.");
   const [course] = await db
-    .select({ id: s.courses.id })
+    .select({ id: s.courses.id, name: s.courses.name })
     .from(s.courses)
     .where(and(eq(s.courses.id, input.courseId), eq(s.courses.tenantId, viewer.tenantId)));
   if (!course) throw new RegistrationError("Curso não encontrado.");
@@ -684,4 +722,13 @@ export async function saveFeePlan(
       target: [s.feePlans.tenantId, s.feePlans.courseId, s.feePlans.academicYearId],
       set: { ...input, updatedAt: new Date() },
     });
+  await recordAudit({
+    tenantId: viewer.tenantId,
+    actorUserId: viewer.userId,
+    action: "propinas.plano",
+    entityType: "curso",
+    entityId: course.id,
+    summary: `Alterou o plano de propinas de ${course.name} (${ay.label})`,
+    metadata: input,
+  });
 }

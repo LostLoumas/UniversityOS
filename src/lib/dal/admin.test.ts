@@ -1,0 +1,233 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { and, eq } from "drizzle-orm";
+import { getDb, schema } from "@/db";
+import type { Viewer } from "@/lib/auth";
+import { can } from "@/lib/permissions";
+import {
+  AdminError,
+  changeRole,
+  createStaffUser,
+  getUserDetail,
+  issueAccessCode,
+  listActivity,
+  listUsers,
+  saveInstitution,
+  setGrants,
+  setUserStatus,
+} from "./admin";
+import { activateAccount } from "./registration";
+import { validateSheet } from "./grade-workflow";
+import {
+  assignLecturer,
+  createAcademicYear,
+  createClassGroup,
+  generateOfferings,
+  getClassGroup,
+  removeItem,
+  saveCourse,
+  saveDepartment,
+  saveDiscipline,
+  saveFaculty,
+  saveSemester,
+  setCurrentSemester,
+  StructureError,
+} from "./structure";
+
+/** Administration and academic structure against the seeded demo university (PGlite in memory). */
+
+let admin: Viewer;
+let secretaria: Viewer;
+let lecturer: Viewer;
+
+async function viewerFor(email: string): Promise<Viewer> {
+  const db = await getDb();
+  const [u] = await db.select().from(schema.users).where(eq(schema.users.email, email));
+  return { userId: u.id, tenantId: u.tenantId, role: u.role, fullName: u.fullName, email: u.email, grants: u.grants };
+}
+
+let bi = 500;
+const nextBi = () => `00${String(bi++).padStart(7, "0")}LA090`;
+
+beforeAll(async () => {
+  admin = await viewerFor("admin@unipalanca.test");
+  secretaria = await viewerFor("academico@unipalanca.test");
+  lecturer = await viewerFor("docente@unipalanca.test");
+});
+
+describe("staff accounts", () => {
+  it("creates a lecturer who activates with the code and email", async () => {
+    const bi = nextBi();
+    const created = await createStaffUser(admin, {
+      fullName: "Marta Kalunga Sousa",
+      emailLocal: "Marta.Sousa",
+      role: "lecturer",
+      phone: "923 555 010",
+      biNumber: bi,
+      academicTitle: "Mestre",
+    });
+    expect(created.email).toBe("marta.sousa@unipalanca.test");
+    expect(created.staffNumber).toMatch(/^D\d{4}$/);
+
+    const r = await activateAccount("palanca", {
+      identifier: created.email,
+      biNumber: bi,
+      code: created.activationCode,
+      password: "docencia-2027",
+      passwordConfirm: "docencia-2027",
+    });
+    expect(r.ok).toBe(true);
+    const detail = await getUserDetail(admin, created.userId);
+    expect(detail?.activated).toBe(true);
+    expect(detail?.lecturer?.academicTitle).toBe("Mestre");
+  });
+
+  it("reports every invalid field and refuses duplicates", async () => {
+    const err = await createStaffUser(admin, { fullName: "Ana", emailLocal: "docente", role: "reitor", phone: "222", biNumber: "1" }).catch(
+      (e) => e,
+    );
+    expect(err).toBeInstanceOf(AdminError);
+    expect(Object.keys(err.fieldErrors).sort()).toEqual(["biNumber", "emailLocal", "fullName", "phone", "role"]);
+    expect(err.fieldErrors.emailLocal).toMatch(/em uso/);
+  });
+
+  it("only the administrator manages users", async () => {
+    await expect(listUsers(secretaria)).rejects.toThrow(AdminError);
+    await expect(createStaffUser(secretaria, { fullName: "X Y", emailLocal: "x.y", role: "institution_admin", phone: "", biNumber: nextBi() })).rejects.toThrow(
+      /permissão/,
+    );
+  });
+});
+
+describe("roles and permissions", () => {
+  it("grants a lecturer the right to validate pautas, and takes it back", async () => {
+    expect(can(lecturer, "pautas.validar")).toBe(false);
+    await setGrants(admin, lecturer.userId, ["pautas.validar", "admin.utilizadores", "nonsense"]);
+    const granted = await viewerFor(lecturer.email);
+    expect(granted.grants).toEqual(["pautas.validar"]); // admin.utilizadores is never grantable
+    expect(can(granted, "pautas.validar")).toBe(true);
+
+    // The grant is honoured by the workflow (state errors, not permission errors).
+    const db = await getDb();
+    const [sheet] = await db.select({ id: schema.gradeSheets.id }).from(schema.gradeSheets).where(eq(schema.gradeSheets.status, "publicada")).limit(1);
+    await expect(validateSheet(granted, sheet.id)).rejects.toThrow(/submetidas/);
+
+    await setGrants(admin, lecturer.userId, []);
+    await expect(validateSheet(await viewerFor(lecturer.email), sheet.id)).rejects.toThrow(/Sem permissão/);
+  });
+
+  it("changes a role, ends sessions, and protects the last administrator", async () => {
+    const db = await getDb();
+    const finance = await viewerFor("tesouraria@unipalanca.test");
+    await db.insert(schema.sessions).values({ id: "t1", userId: finance.userId, tenantId: finance.tenantId, expiresAt: new Date(Date.now() + 3600_000) });
+    await changeRole(admin, finance.userId, "academic_admin");
+    expect((await viewerFor(finance.email)).role).toBe("academic_admin");
+    expect(await db.select().from(schema.sessions).where(eq(schema.sessions.userId, finance.userId))).toHaveLength(0);
+
+    await expect(changeRole(admin, admin.userId, "lecturer")).rejects.toThrow(/próprio papel/);
+    await expect(setUserStatus(admin, admin.userId, "suspenso", "teste")).rejects.toThrow(/própria conta/);
+  });
+
+  it("suspends and reactivates an account", async () => {
+    const db = await getDb();
+    await expect(setUserStatus(admin, lecturer.userId, "suspenso")).rejects.toThrow(/motivo/);
+    await setUserStatus(admin, lecturer.userId, "suspenso", "Fim de contrato");
+    expect((await listUsers(admin, "suspensos")).map((u) => u.id)).toContain(lecturer.userId);
+    await expect(issueAccessCode(admin, lecturer.userId)).rejects.toThrow(/Reactive/);
+    await setUserStatus(admin, lecturer.userId, "activo");
+    const [u] = await db.select().from(schema.users).where(eq(schema.users.id, lecturer.userId));
+    expect(u.status).toBe("activo");
+  });
+});
+
+describe("settings and activity", () => {
+  it("validates and saves university settings, logging what changed", async () => {
+    const base = {
+      name: "Universidade Palanca",
+      shortName: "UniPalanca",
+      nif: "5417000001",
+      email: "geral@unipalanca.ao",
+      phone: "+244 222 000 000",
+      website: "",
+      emailDomain: "unipalanca.test",
+      province: "Luanda",
+      municipality: "Talatona",
+      address: "",
+      pautaVisibility: "nome",
+      paymentReminderDays: 7,
+      lateFeePercent: 10,
+    };
+    await expect(saveInstitution(admin, { ...base, emailDomain: "not a domain", nif: "12" })).rejects.toThrow(AdminError);
+    const changed = await saveInstitution(admin, base);
+    expect(changed).toContain("pautaVisibility");
+    expect(await saveInstitution(admin, base)).toEqual([]);
+  });
+
+  it("merges the general log with grade workflow events, newest first", async () => {
+    const all = await listActivity(admin, { limit: 200 });
+    const actions = all.entries.map((e) => e.action);
+    expect(actions).toContain("utilizador.criado");
+    expect(actions).toContain("utilizador.permissoes");
+    expect(actions.some((a) => a.startsWith("pauta."))).toBe(true);
+    expect(actions).not.toContain("pauta.lancamento");
+    const times = all.entries.map((e) => e.at.getTime());
+    expect([...times].sort((a, b) => b - a)).toEqual(times);
+
+    const users = await listActivity(admin, { group: "utilizadores" });
+    expect(users.entries.every((e) => e.group === "utilizadores")).toBe(true);
+    await expect(listActivity(lecturer)).rejects.toThrow(AdminError);
+  });
+});
+
+describe("academic structure", () => {
+  it("builds a new course from faculty to turma with assigned lecturers", async () => {
+    const faculty = await saveFaculty(admin, { code: "fcs", name: "Faculdade de Ciências Sociais" });
+    expect(faculty.code).toBe("FCS");
+    await expect(saveFaculty(admin, { code: "FCS", name: "Outra" })).rejects.toThrow(StructureError);
+    const dep = await saveDepartment(admin, { facultyId: faculty.id, code: "DSO", name: "Departamento de Sociologia" });
+    const course = await saveCourse(admin, { departmentId: dep.id, code: "SOC", name: "Sociologia", degree: "Licenciatura", durationYears: 4 });
+    await saveDiscipline(admin, { courseId: course.id, code: "SOC101", name: "Introdução à Sociologia", yearOfStudy: 1, semesterNumber: 1, credits: 6, workloadHours: 72 });
+    await saveDiscipline(admin, { courseId: course.id, code: "SOC102", name: "Antropologia", yearOfStudy: 1, semesterNumber: 2, credits: 6, workloadHours: 72 });
+    await expect(
+      saveDiscipline(admin, { courseId: course.id, code: "SOC501", name: "Fora do plano", yearOfStudy: 5, semesterNumber: 1, credits: 6, workloadHours: 72 }),
+    ).rejects.toThrow(StructureError);
+
+    const db = await getDb();
+    const [year] = await db.select().from(schema.academicYears).where(eq(schema.academicYears.isCurrent, true));
+    const group = await createClassGroup(admin, { courseId: course.id, academicYearId: year.id, yearOfStudy: 1, code: "soc1-m1", regime: "regular", shift: "manha" });
+    expect(await generateOfferings(admin, group.id)).toBe(2);
+    expect(await generateOfferings(admin, group.id)).toBe(0); // idempotent
+
+    const detail = await getClassGroup(admin, group.id);
+    expect(detail?.offerings.every((o) => o.sheetStatus === "rascunho")).toBe(true);
+    const [l] = await db.select().from(schema.lecturers).where(eq(schema.lecturers.userId, lecturer.userId));
+    await assignLecturer(admin, detail!.offerings[0].id, l.id);
+    const after = await getClassGroup(admin, group.id);
+    expect(after?.offerings.find((o) => o.id === detail!.offerings[0].id)?.lecturerId).toBe(l.id);
+
+    // In use: refused. Unused: removed.
+    await expect(removeItem(admin, "curso", course.id)).rejects.toThrow(/já está a ser usado/);
+    const spare = await saveFaculty(admin, { code: "TMP", name: "Faculdade temporária" });
+    await removeItem(admin, "faculdade", spare.id);
+  });
+
+  it("opens a new academic year and switches the current semester", async () => {
+    const year = await createAcademicYear(admin, { startsOn: "2027-10-04", endsOn: "2028-07-28" });
+    expect(year.label).toBe("2027/2028");
+    await expect(createAcademicYear(admin, { startsOn: "2027-09-01", endsOn: "2028-07-01" })).rejects.toThrow(/já existe/);
+    await expect(saveSemester(admin, { academicYearId: year.id, number: 1, startsOn: "2027-01-01", endsOn: "2027-03-01" })).rejects.toThrow(
+      StructureError,
+    );
+    const sem = await saveSemester(admin, { academicYearId: year.id, number: 1, startsOn: "2027-10-04", endsOn: "2028-02-25" });
+    await setCurrentSemester(admin, sem.id);
+
+    const db = await getDb();
+    const current = await db.select().from(schema.semesters).where(and(eq(schema.semesters.tenantId, admin.tenantId), eq(schema.semesters.isCurrent, true)));
+    expect(current.map((c) => c.id)).toEqual([sem.id]);
+    const years = await db.select().from(schema.academicYears).where(eq(schema.academicYears.isCurrent, true));
+    expect(years.map((y) => y.label)).toEqual(["2027/2028"]);
+  });
+
+  it("is closed to people without the permission", async () => {
+    await expect(saveFaculty(secretaria, { code: "X", name: "Faculdade X" })).rejects.toThrow(/permissão/);
+  });
+});

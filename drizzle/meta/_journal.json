@@ -15,6 +15,13 @@
       "when": 1796266212019,
       "tag": "0001_student_registration",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796267660404,
+      "tag": "0002_admin_area",
+      "breakpoints": true
     }
   ]
 }

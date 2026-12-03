@@ -1,4 +1,4 @@
-import { requireRole } from "@/lib/auth";
+import { requirePermission } from "@/lib/auth";
 import { getDb } from "@/db";
 import { getDefaultScheme, rulesFromScheme } from "@/lib/dal/rules";
 import { Card, EmptyState, PageHeader } from "@/components/ui";
@@ -7,7 +7,7 @@ import { RegulationForm } from "./regulation-form";
 export const metadata = { title: "Regulamento de avaliação" };
 
 export default async function RegulamentoPage() {
-  const viewer = await requireRole("academic_admin", "institution_admin");
+  const viewer = await requirePermission("regulamento.editar");
   const scheme = await getDefaultScheme(await getDb(), viewer.tenantId);
 
   return (

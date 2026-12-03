@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { requireRole } from "@/lib/auth";
+import { requirePermission } from "@/lib/auth";
 import { getInstitutionHeader, getRegistrationContext, listFeePlans } from "@/lib/dal/registration";
 import { siteOrigin } from "@/lib/origin";
 import { PageHeader, TextLink } from "@/components/ui";
@@ -8,7 +8,7 @@ import { RegisterStudent } from "./student-form";
 export const metadata = { title: "Registar estudante" };
 
 export default async function NewStudentPage() {
-  const viewer = await requireRole("academic_admin", "institution_admin");
+  const viewer = await requirePermission("estudantes.registar");
   const [ctx, plans, institution, origin] = await Promise.all([
     getRegistrationContext(viewer),
     listFeePlans(viewer),

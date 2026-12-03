@@ -11,11 +11,12 @@ export default function AcademicLayout({ children }: LayoutProps<"/academico">) 
   return (
     <StaffShell
       area="Área Académica"
+      areaKey="academico"
       links={[
-        { href: "/academico", label: "Pautas", exact: true, also: "/academico/pautas" },
-        { href: "/academico/estudantes", label: "Estudantes" },
-        { href: "/academico/propinas", label: "Propinas" },
-        { href: "/academico/regulamento", label: "Regulamento" },
+        { href: "/academico", label: "Pautas", exact: true, also: "/academico/pautas", perms: ["pautas.validar", "pautas.publicar"] },
+        { href: "/academico/estudantes", label: "Estudantes", perms: ["estudantes.registar"] },
+        { href: "/academico/propinas", label: "Propinas", perms: ["propinas.editar"] },
+        { href: "/academico/regulamento", label: "Regulamento", perms: ["regulamento.editar"] },
       ]}
     >
       {children}

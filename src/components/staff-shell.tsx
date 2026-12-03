@@ -3,35 +3,80 @@ import { Suspense, type ReactNode } from "react";
 import { LogOut } from "lucide-react";
 import { logoutAction } from "@/app/actions/auth";
 import { getViewer } from "@/lib/auth";
-import { StaffNavLinks, StaffNavLinksLive } from "./staff-nav-links";
+import { academicHomeFor, adminHomeFor, canAny, type Permission } from "@/lib/permissions";
+import { StaffNavLinksLive } from "./staff-nav-links";
+
+export type StaffLink = { href: string; label: string; exact?: boolean; also?: string; perms?: Permission[] };
+type AreaKey = "docente" | "academico" | "admin";
 
 async function Who() {
   const v = await getViewer();
   if (!v) return null;
-  return <span className="hidden text-[13px] text-ink-2 sm:inline">{v.fullName}</span>;
+  return <span className="hidden text-[13px] whitespace-nowrap text-ink-2 xl:inline">{v.fullName}</span>;
+}
+
+/** Only the links this person may open. */
+async function NavLinks({ links }: { links: StaffLink[] }) {
+  const v = await getViewer();
+  if (!v) return null;
+  const visible = links
+    .filter((l) => !l.perms || canAny(v, l.perms))
+    .map(({ href, label, exact, also }) => ({ href, label, exact, also }));
+  return <StaffNavLinksLive links={visible} />;
+}
+
+/** Links to the other areas this person can work in. */
+async function AreaSwitcher({ current }: { current: AreaKey }) {
+  const v = await getViewer();
+  if (!v) return null;
+  const areas: { key: AreaKey; label: string; href: string | null }[] = [
+    { key: "docente", label: "Docência", href: v.role === "lecturer" ? "/docente" : null },
+    { key: "academico", label: "Área Académica", href: academicHomeFor(v) },
+    { key: "admin", label: "Administração", href: adminHomeFor(v) },
+  ];
+  const others = areas.filter((a) => a.key !== current && a.href);
+  if (others.length === 0) return null;
+  return (
+    <nav aria-label="Outras áreas" className="hidden items-center gap-1 lg:flex">
+      {others.map((a) => (
+        <Link
+          key={a.key}
+          href={a.href!}
+          className="rounded-full border border-line px-2.5 py-1 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:border-rio/40 hover:text-rio"
+        >
+          {a.label} →
+        </Link>
+      ))}
+    </nav>
+  );
 }
 
 export function StaffShell({
   area,
+  areaKey,
   links,
   children,
 }: {
   area: string;
-  links: { href: string; label: string; exact?: boolean; also?: string }[];
+  areaKey: AreaKey;
+  links: StaffLink[];
   children: ReactNode;
 }) {
   return (
     <div className="min-h-dvh">
       <header className="no-print sticky top-0 z-30 border-b border-line bg-surface/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-6 px-4 md:px-8">
+        <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-4 px-4 md:gap-6 md:px-8">
           <Link href={links[0].href} className="shrink-0">
             <span className="font-display text-[19px] font-medium tracking-tight">UniversityOS</span>
             <span className="ml-2 hidden text-[12px] font-medium text-ink-3 sm:inline">{area}</span>
           </Link>
-          <Suspense fallback={<StaffNavLinks links={links} pathname={null} />}>
-            <StaffNavLinksLive links={links} />
+          <Suspense fallback={<nav className="flex-1" aria-hidden />}>
+            <NavLinks links={links} />
           </Suspense>
-          <div className="ml-auto flex items-center gap-3">
+          <div className="ml-auto flex shrink-0 items-center gap-3">
+            <Suspense fallback={null}>
+              <AreaSwitcher current={areaKey} />
+            </Suspense>
             <Suspense fallback={<span aria-hidden />}>
               <Who />
             </Suspense>

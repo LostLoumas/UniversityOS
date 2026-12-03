@@ -1,9 +1,10 @@
 import "server-only";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { computeOutcome, isValidGrade, type GradingRules } from "@/lib/grading";
 import { EPOCH_LABEL } from "@/lib/locale";
+import { can, canAny } from "@/lib/permissions";
 import { resolveScheme } from "./rules";
 
 /**
@@ -25,7 +26,6 @@ export class WorkflowError extends Error {}
 const { gradeSheets, grades, offerings, lecturers, gradeAuditLog } = schema;
 
 const REVIEWERS = ["academic_admin", "institution_admin"] as const;
-const isReviewer = (v: Viewer) => (REVIEWERS as readonly string[]).includes(v.role);
 
 async function loadSheet(db: DB, viewer: Viewer, sheetId: string) {
   const [row] = await db
@@ -224,7 +224,14 @@ export async function submitSheet(viewer: Viewer, sheetId: string) {
   const reviewers = await db
     .select({ id: schema.users.id })
     .from(schema.users)
-    .where(and(eq(schema.users.tenantId, viewer.tenantId), inArray(schema.users.role, [...REVIEWERS])));
+    .where(
+      and(
+        eq(schema.users.tenantId, viewer.tenantId),
+        eq(schema.users.status, "activo"),
+        // Reviewers by role, plus anyone granted the permission individually.
+        or(inArray(schema.users.role, [...REVIEWERS]), sql`${schema.users.grants} @> '["pautas.validar"]'::jsonb`),
+      ),
+    );
   if (reviewers.length && t) {
     await db.insert(schema.notifications).values(
       reviewers.map((r) => ({
@@ -240,7 +247,7 @@ export async function submitSheet(viewer: Viewer, sheetId: string) {
 }
 
 export async function validateSheet(viewer: Viewer, sheetId: string) {
-  if (!isReviewer(viewer)) throw new WorkflowError("Sem permissão para validar pautas.");
+  if (!can(viewer, "pautas.validar")) throw new WorkflowError("Sem permissão para validar pautas.");
   const db = await getDb();
   const { sheet, offeringId } = await loadSheet(db, viewer, sheetId);
   if (sheet.status !== "submetida") throw new WorkflowError("Só é possível validar pautas submetidas.");
@@ -256,7 +263,7 @@ export async function validateSheet(viewer: Viewer, sheetId: string) {
 }
 
 export async function returnSheet(viewer: Viewer, sheetId: string, reason: string) {
-  if (!isReviewer(viewer)) throw new WorkflowError("Sem permissão para devolver pautas.");
+  if (!can(viewer, "pautas.validar")) throw new WorkflowError("Sem permissão para devolver pautas.");
   if (!reason.trim()) throw new WorkflowError("Indique o motivo da devolução ao docente.");
   const db = await getDb();
   const { sheet, lecturerUserId } = await loadSheet(db, viewer, sheetId);
@@ -285,7 +292,7 @@ export async function returnSheet(viewer: Viewer, sheetId: string, reason: strin
 }
 
 export async function publishSheet(viewer: Viewer, sheetId: string) {
-  if (!isReviewer(viewer)) throw new WorkflowError("Sem permissão para publicar pautas.");
+  if (!can(viewer, "pautas.publicar")) throw new WorkflowError("Sem permissão para publicar pautas.");
   const db = await getDb();
   const { sheet } = await loadSheet(db, viewer, sheetId);
   if (sheet.status !== "validada") throw new WorkflowError("Só é possível publicar pautas validadas.");
@@ -405,7 +412,7 @@ export async function listLecturerSheets(viewer: Viewer) {
 }
 
 export async function listAllSheets(viewer: Viewer) {
-  if (!isReviewer(viewer)) throw new WorkflowError("Sem permissão.");
+  if (!canAny(viewer, ["pautas.validar", "pautas.publicar"])) throw new WorkflowError("Sem permissão.");
   const db = await getDb();
   return db
     .select({

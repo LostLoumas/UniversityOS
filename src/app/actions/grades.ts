@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { requireRole } from "@/lib/auth";
+import { requirePermission, requireRole } from "@/lib/auth";
 import {
   publishSheet,
   returnSheet,
@@ -51,17 +51,17 @@ export async function submitSheetAction(sheetId: string): Promise<ActionResult> 
 }
 
 export async function validateSheetAction(sheetId: string): Promise<ActionResult> {
-  const viewer = await requireRole("academic_admin", "institution_admin");
+  const viewer = await requirePermission("pautas.validar");
   return run(() => validateSheet(viewer, sheetId), "Pauta validada.", ["/academico"]);
 }
 
 export async function returnSheetAction(sheetId: string, reason: string): Promise<ActionResult> {
-  const viewer = await requireRole("academic_admin", "institution_admin");
+  const viewer = await requirePermission("pautas.validar");
   return run(() => returnSheet(viewer, sheetId, reason), "Pauta devolvida ao docente.", ["/academico", "/docente"]);
 }
 
 export async function publishSheetAction(sheetId: string): Promise<ActionResult> {
-  const viewer = await requireRole("academic_admin", "institution_admin");
+  const viewer = await requirePermission("pautas.publicar");
   return run(
     () => publishSheet(viewer, sheetId),
     "Pauta publicada. Os estudantes foram notificados.",

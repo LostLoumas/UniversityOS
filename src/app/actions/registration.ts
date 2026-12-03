@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { createSession, requireRole } from "@/lib/auth";
+import { createSession, requirePermission } from "@/lib/auth";
 import {
   activateAccount,
   getRegistrationContext,
@@ -18,7 +18,6 @@ import {
 import { STUDENT_COLUMNS, validateStudentRow, type FieldErrors, type StudentRowInput } from "@/lib/registration";
 
 const TENANT_SLUG = process.env.DEFAULT_TENANT_SLUG ?? "palanca";
-const REGISTRARS = ["academic_admin", "institution_admin"] as const;
 
 /** What a printed slip needs. Lives only in the action's response, never in a URL. */
 export type Slip = Omit<RegisteredStudent, "activationExpiresAt" | "studentId"> & {
@@ -38,7 +37,7 @@ export type RegisterState = {
 };
 
 export async function registerStudentAction(_: RegisterState, form: FormData): Promise<RegisterState> {
-  const viewer = await requireRole(...REGISTRARS);
+  const viewer = await requirePermission("estudantes.registar");
   const values = Object.fromEntries(
     STUDENT_COLUMNS.map((c) => [c.key, String(form.get(c.key) ?? "")]),
   ) as StudentRowInput;
@@ -84,7 +83,7 @@ export type ImportState = {
 };
 
 export async function previewImportAction(_: ImportState, form: FormData): Promise<ImportState> {
-  const viewer = await requireRole(...REGISTRARS);
+  const viewer = await requirePermission("estudantes.registar");
   const file = form.get("file");
   if (!(file instanceof File) || file.size === 0) return { error: "Escolha o ficheiro CSV com os estudantes." };
   if (file.size > MAX_BYTES) return { error: "O ficheiro é demasiado grande. Divida-o em ficheiros até 1000 estudantes." };
@@ -100,7 +99,7 @@ export async function previewImportAction(_: ImportState, form: FormData): Promi
 
 /** Re-validates the same file on the server and registers every valid row in one transaction. */
 export async function importStudentsAction(prev: ImportState, form: FormData): Promise<ImportState> {
-  const viewer = await requireRole(...REGISTRARS);
+  const viewer = await requirePermission("estudantes.registar");
   const csv = String(form.get("csv") ?? "");
   const generateFees = form.get("generateFees") === "on";
   const preview = await previewImport(viewer, csv);
@@ -121,7 +120,7 @@ export async function importStudentsAction(prev: ImportState, form: FormData): P
 export type ReissueState = { error?: string; code?: string; expiresAt?: string };
 
 export async function reissueActivationAction(_: ReissueState, form: FormData): Promise<ReissueState> {
-  const viewer = await requireRole(...REGISTRARS);
+  const viewer = await requirePermission("estudantes.registar");
   try {
     const { code, expiresAt } = await reissueActivation(viewer, String(form.get("studentId")));
     revalidatePath("/academico/estudantes", "layout");
@@ -150,7 +149,7 @@ const FeePlanForm = z.object({
 });
 
 export async function saveFeePlanAction(_: FeePlanState, form: FormData): Promise<FeePlanState> {
-  const viewer = await requireRole(...REGISTRARS, "finance");
+  const viewer = await requirePermission("propinas.editar");
   const parsed = FeePlanForm.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: "Verifique os valores (montantes em Kz, dia de vencimento entre 1 e 28)." };
   const { enrollmentFee, monthlyFee, ...rest } = parsed.data;

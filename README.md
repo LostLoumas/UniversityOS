@@ -18,14 +18,15 @@ Open http://localhost:3000. With no `DATABASE_URL`, the app runs an embedded Pos
 | Estudante | `estudante@unipalanca.test` | `/estudante` |
 | Docente | `docente@unipalanca.test` | `/docente` |
 | Área Académica | `academico@unipalanca.test` | `/academico` |
+| Administração | `admin@unipalanca.test` | `/admin` |
 
-All demo accounts share the password in `src/db/seed.ts` (`DEMO_PASSWORD`). Reset the demo data with `npm run db:reset` (stop the dev server first). If your `.data/pglite` was created before student registration existed, reset it once: the migration adds the new tables, but the demo fee plans and first-year turmas come from the seed.
+A Tesouraria account (`tesouraria@unipalanca.test`, lands on `/academico/propinas`) is seeded too, without a button. All demo accounts share the password in `src/db/seed.ts` (`DEMO_PASSWORD`). Reset the demo data with `npm run db:reset` (stop the dev server first). If your `.data/pglite` was created before student registration or the Administração area existed, reset it once: migrations add the new tables and columns, but the demo fee plans, first-year turmas and the demo administrator come from the seed.
 
 For production, set `DATABASE_URL` to a PostgreSQL database; migrations run on start and no demo data is seeded (`SEED_DEMO` only applies to the embedded database). Demo accounts are hidden on the sign-in page unless `DEMO_MODE=true`.
 
 ## Scripts
 
-- `npm test`: unit tests (grading engine, registration rules, CSV parsing), plus integration tests for the grade workflow and for student registration and activation, against an in-memory database
+- `npm test`: unit tests (grading engine, registration rules, CSV parsing), plus integration tests for the grade workflow, student registration and activation, and administration (staff accounts, permissions, suspension, settings, activity log, academic structure), against an in-memory database
 - `npm run typecheck`, `npm run lint`, `npm run build`
 - `npm run db:generate`: create a migration after editing `src/db/schema.ts`
 
@@ -82,3 +83,33 @@ Students don't sign themselves up: the Secretaria Académica registers them (`/a
 An account that has not been activated has no password at all (`users.password_hash` is null), so it cannot be signed in to. Fee plans per course and academic year are edited at `/academico/propinas` (also open to the finance role); changing a plan does not alter invoices already issued.
 
 Set `PUBLIC_URL` to the portal's address so the slips print it; otherwise the address of the current request is used.
+
+### Administração
+
+The university administrator works at `/admin` (demo account *Administração*). Other staff reach the area only for the parts their permissions allow, and the header links between the areas a person can use (Docência, Área Académica, Administração).
+
+**Staff accounts** (`/admin/utilizadores`): create docentes, Secretaria Académica, Tesouraria and administrator accounts. Each gets an institutional email and, for docentes, a staff number (`D0001`…), then activates with a printed code exactly like students do (email + BI + code at `/ativar`). From a person's page the administrator can change the role (which ends their open sessions), issue a new access code, or suspend the account with a reason. A suspended account can't sign in and its sessions end at once; nothing is deleted, so grades and records keep their author. Nobody can change their own role or suspend themselves, and the last active administrator is protected. Students are listed here too, but they are registered by the Secretaria.
+
+**Permissions** (`/admin/permissoes`, rules in `src/lib/permissions.ts`): every role carries a fixed set of permissions, and an administrator can grant individual people extra ones, for example letting a head of department validate pautas. Checks are enforced in the data layer, not only by hiding links.
+
+| Permission | Secretaria Académica | Tesouraria | Administrador |
+|---|---|---|---|
+| Validar e devolver pautas | ✓ | | ✓ |
+| Publicar pautas | ✓ | | ✓ |
+| Alterar o regulamento de avaliação | ✓ | | ✓ |
+| Registar estudantes | ✓ | | ✓ |
+| Definir planos de propinas | ✓ | ✓ | ✓ |
+| Gerir a estrutura académica | | | ✓ |
+| Alterar os dados da universidade | | | ✓ |
+| Ver o registo de actividade | | | ✓ |
+| Gerir utilizadores e permissões | | | ✓ (never granted individually) |
+
+Docentes and students have no permissions beyond their own portal: a docente edits only the pautas of disciplinas assigned to them.
+
+**University settings** (`/admin/definicoes`): name, NIF, contacts, address, the email domain for new accounts, and how classmates appear on published pautas.
+
+**Academic structure** (`/admin/estrutura`): faculties, departments and courses; each course's plano curricular by year and semester; the calendar (academic years, semesters, and which semester is current); and turmas. *Abrir disciplinas do plano* on a turma creates its offerings for the year's disciplinas, each with its pauta, and enrols the turma's students; running it again only adds what is missing. A docente is then assigned to each disciplina and is notified. Anything already in use (a course with students, a turma with disciplinas) can't be removed.
+
+**Activity log** (`/admin/actividade`): sign-ins and failed sign-in attempts, account activation, account and permission changes, student registration, structure and settings changes, and every pauta transition, newest first and filterable by kind. General events are stored in `audit_log`; pauta events come from `grade_audit_log` (first-time grade entry is left out of the general view).
+
+Not yet built: permissions scoped to one faculty or course (a granted permission applies to the whole university), and editing the payment reminder and late-fee settings, which nothing uses yet.

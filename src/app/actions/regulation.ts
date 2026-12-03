@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, schema } from "@/db";
-import { requireRole } from "@/lib/auth";
+import { requirePermission } from "@/lib/auth";
+import { recordAudit } from "@/lib/audit";
 import { validateRules, type GradingRules } from "@/lib/grading";
 
 export type RegulationState = { ok?: string; errors?: string[] };
@@ -30,7 +31,7 @@ const Form = z.object({
 });
 
 export async function saveRegulationAction(_: RegulationState, form: FormData): Promise<RegulationState> {
-  const viewer = await requireRole("academic_admin", "institution_admin");
+  const viewer = await requirePermission("regulamento.editar");
   const parsed = Form.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { errors: ["Verifique os valores introduzidos."] };
   const { schemeId, name, ...rest } = parsed.data;
@@ -46,6 +47,15 @@ export async function saveRegulationAction(_: RegulationState, form: FormData): 
     .where(and(eq(schema.gradingSchemes.id, schemeId), eq(schema.gradingSchemes.tenantId, viewer.tenantId)))
     .returning({ id: schema.gradingSchemes.id });
   if (!updated.length) return { errors: ["Regulamento não encontrado."] };
+  await recordAudit({
+    tenantId: viewer.tenantId,
+    actorUserId: viewer.userId,
+    action: "regulamento.alterado",
+    entityType: "regulamento",
+    entityId: schemeId,
+    summary: `Alterou o regulamento "${name}"`,
+    metadata: { ...rules },
+  });
 
   revalidatePath("/", "layout");
   return { ok: "Regulamento guardado. Aplica-se às pautas ainda não validadas." };

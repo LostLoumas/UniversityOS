@@ -12,6 +12,7 @@ export const DEMO_ACCOUNTS = [
   { email: "estudante@unipalanca.test", label: "Estudante", name: "Edvânia Sebastião" },
   { email: "docente@unipalanca.test", label: "Docente", name: "Prof. Mateus Kiala" },
   { email: "academico@unipalanca.test", label: "Área Académica", name: "Dra. Teresa Neto" },
+  { email: "admin@unipalanca.test", label: "Administração", name: "Eng. Domingos Ndala" },
 ] as const;
 
 /** Small deterministic PRNG so the demo looks the same on every machine. */
@@ -149,6 +150,7 @@ export async function seed(db: DB) {
       { tenantId, email: "joaquim.lutonda@unipalanca.test", fullName: "Joaquim Lutonda", role: "lecturer", phone: "+244923100202", passwordHash: password },
       { tenantId, email: "academico@unipalanca.test", fullName: "Teresa Neto", role: "academic_admin", phone: "+244923100300", passwordHash: password },
       { tenantId, email: "tesouraria@unipalanca.test", fullName: "Nelson Capita", role: "finance", phone: "+244923100400", passwordHash: password },
+      { tenantId, email: "admin@unipalanca.test", fullName: "Domingos Ndala", role: "institution_admin", phone: "+244923100500", passwordHash: password, biNumber: "001234567LA039" },
     ])
     .returning();
   const lecturers = await db
