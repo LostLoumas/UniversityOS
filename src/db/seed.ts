@@ -15,6 +15,36 @@ export const DEMO_ACCOUNTS = [
   { email: "admin@unipalanca.test", label: "Administração", name: "Eng. Domingos Ndala" },
 ] as const;
 
+/**
+ * Demo staff added after the first release. A demo database created before
+ * them gets them on start, so nobody has to reset (and lose) their data.
+ */
+const LATER_DEMO_STAFF = [
+  {
+    email: "admin@unipalanca.test",
+    fullName: "Domingos Ndala",
+    role: "institution_admin" as const,
+    phone: "+244923100500",
+    biNumber: "001234567LA039",
+  },
+];
+
+/** Adds missing demo staff to an existing demo university. Returns how many were added. */
+export async function topUpDemo(db: DB) {
+  const { and, eq, inArray } = await import("drizzle-orm");
+  const [inst] = await db.select({ id: s.institutions.id }).from(s.institutions).where(eq(s.institutions.slug, "palanca"));
+  if (!inst) return 0;
+  const present = await db
+    .select({ email: s.users.email })
+    .from(s.users)
+    .where(and(eq(s.users.tenantId, inst.id), inArray(s.users.email, LATER_DEMO_STAFF.map((u) => u.email))));
+  const missing = LATER_DEMO_STAFF.filter((u) => !present.some((p) => p.email === u.email));
+  if (missing.length === 0) return 0;
+  const passwordHash = await hashPassword(DEMO_PASSWORD);
+  await db.insert(s.users).values(missing.map((u) => ({ ...u, tenantId: inst.id, passwordHash })));
+  return missing.length;
+}
+
 /** Small deterministic PRNG so the demo looks the same on every machine. */
 function rng(seed: number) {
   return () => {

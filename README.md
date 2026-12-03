@@ -20,7 +20,7 @@ Open http://localhost:3000. With no `DATABASE_URL`, the app runs an embedded Pos
 | Área Académica | `academico@unipalanca.test` | `/academico` |
 | Administração | `admin@unipalanca.test` | `/admin` |
 
-A Tesouraria account (`tesouraria@unipalanca.test`, lands on `/academico/propinas`) is seeded too, without a button. All demo accounts share the password in `src/db/seed.ts` (`DEMO_PASSWORD`). Reset the demo data with `npm run db:reset` (stop the dev server first). If your `.data/pglite` was created before student registration or the Administração area existed, reset it once: migrations add the new tables and columns, but the demo fee plans, first-year turmas and the demo administrator come from the seed.
+A Tesouraria account (`tesouraria@unipalanca.test`, lands on `/academico/propinas`) is seeded too, without a button. All demo accounts share the password in `src/db/seed.ts` (`DEMO_PASSWORD`). Reset the demo data with `npm run db:reset` (stop the dev server first). If your `.data/pglite` was created before student registration existed, reset it once: migrations add the new tables, but the demo fee plans and first-year turmas come from the seed. The demo administrator is added to an existing demo database automatically.
 
 For production, set `DATABASE_URL` to a PostgreSQL database; migrations run on start and no demo data is seeded (`SEED_DEMO` only applies to the embedded database). Demo accounts are hidden on the sign-in page unless `DEMO_MODE=true`.
 

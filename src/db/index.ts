@@ -42,12 +42,19 @@ async function connect(): Promise<DB> {
   await migrate(db, { migrationsFolder: MIGRATIONS });
 
   const existing = await db.select({ id: schema.institutions.id }).from(schema.institutions).limit(1);
-  if (existing.length === 0 && process.env.SEED_DEMO !== "false") {
-    const { seed } = await import("./seed");
-    await seed(db as unknown as DB);
+  if (process.env.SEED_DEMO !== "false") {
+    const { seed, topUpDemo } = await import("./seed");
+    if (existing.length === 0) await seed(db as unknown as DB);
+    else await topUpDemo(db as unknown as DB);
   }
   return db as unknown as DB;
 }
+
+/**
+ * Bump when the demo data gains something an existing demo database needs
+ * (see `topUpDemo`): a running `next dev` then applies it without a restart.
+ */
+const DEMO_REVISION = "admin-1";
 
 const globalForDb = globalThis as unknown as { __universityDb?: Promise<DB>; __universityDbMigrations?: string };
 
@@ -64,9 +71,10 @@ function latestMigration() {
 export function getDb(): Promise<DB> {
   // The connection outlives hot reloads in development. When a new migration
   // appears while `next dev` is running, reconnect so it is applied, instead
-  // of running new code against the old tables.
+  // of running new code against the old tables. A new DEMO_REVISION does the
+  // same for the demo data.
   if (process.env.NODE_ENV !== "production") {
-    const latest = latestMigration();
+    const latest = `${latestMigration()}+${DEMO_REVISION}`;
     if (globalForDb.__universityDbMigrations !== latest) {
       globalForDb.__universityDbMigrations = latest;
       const previous = globalForDb.__universityDb;
@@ -79,6 +87,10 @@ export function getDb(): Promise<DB> {
           } else {
             const { migrate } = await import("drizzle-orm/pglite/migrator");
             await migrate(db as never, { migrationsFolder: MIGRATIONS });
+            if (process.env.SEED_DEMO !== "false") {
+              const { topUpDemo } = await import("./seed");
+              await topUpDemo(db);
+            }
           }
           return db;
         });
