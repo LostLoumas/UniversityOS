@@ -1,4 +1,5 @@
 import "server-only";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as schema from "./schema";
 import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
@@ -48,9 +49,42 @@ async function connect(): Promise<DB> {
   return db as unknown as DB;
 }
 
-const globalForDb = globalThis as unknown as { __universityDb?: Promise<DB> };
+const globalForDb = globalThis as unknown as { __universityDb?: Promise<DB>; __universityDbMigrations?: string };
+
+/** Tag of the newest migration on disk, e.g. "0001_student_registration". */
+function latestMigration() {
+  try {
+    const journal = JSON.parse(readFileSync(path.join(MIGRATIONS, "meta", "_journal.json"), "utf8"));
+    return String(journal.entries.at(-1)?.tag ?? "");
+  } catch {
+    return "";
+  }
+}
 
 export function getDb(): Promise<DB> {
+  // The connection outlives hot reloads in development. When a new migration
+  // appears while `next dev` is running, reconnect so it is applied, instead
+  // of running new code against the old tables.
+  if (process.env.NODE_ENV !== "production") {
+    const latest = latestMigration();
+    if (globalForDb.__universityDbMigrations !== latest) {
+      globalForDb.__universityDbMigrations = latest;
+      const previous = globalForDb.__universityDb;
+      globalForDb.__universityDb = undefined;
+      if (previous) {
+        globalForDb.__universityDb = previous.then(async (db) => {
+          if (process.env.DATABASE_URL) {
+            const { migrate } = await import("drizzle-orm/node-postgres/migrator");
+            await migrate(db as never, { migrationsFolder: MIGRATIONS });
+          } else {
+            const { migrate } = await import("drizzle-orm/pglite/migrator");
+            await migrate(db as never, { migrationsFolder: MIGRATIONS });
+          }
+          return db;
+        });
+      }
+    }
+  }
   globalForDb.__universityDb ??= connect().catch((err) => {
     globalForDb.__universityDb = undefined;
     throw err;
