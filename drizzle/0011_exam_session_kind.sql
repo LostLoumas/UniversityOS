@@ -1,0 +1,1 @@
+ALTER TABLE "exam_sessions" ADD COLUMN "kind" text DEFAULT 'exame' NOT NULL;

@@ -5,7 +5,7 @@ import { getAcademicProgress, getPublishedGrades, getStudentProfile } from "@/li
 import { PrintButton } from "@/components/print-button";
 import { formatGrade } from "@/components/ui";
 import { formatDate, formatDateTime, ordinalYear } from "@/lib/locale";
-import { RESULT_LABEL } from "@/lib/grading";
+import { resultLabel } from "@/lib/grading";
 
 export const metadata = { title: "Histórico académico" };
 
@@ -73,7 +73,7 @@ export default async function TranscriptPage() {
                   <td>{g.discipline}</td>
                   <td className="text-right tabular">{g.credits}</td>
                   <td className="text-right font-mono font-medium">{g.final === null ? "—" : formatGrade(g.final)}</td>
-                  <td className="text-[13px]">{RESULT_LABEL[g.result]}</td>
+                  <td className="text-[13px]">{resultLabel(g.result, g.excludedForAbsence)}</td>
                 </tr>
               ))}
             </tbody>

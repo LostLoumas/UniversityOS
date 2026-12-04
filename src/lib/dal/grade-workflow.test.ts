@@ -1,8 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import {
+  getSheetDetail,
   publishSheet,
   returnSheet,
   saveGrades,
@@ -174,5 +175,97 @@ describe("grade publication workflow", () => {
   it("isolates tenants", async () => {
     const foreign: Viewer = { ...reviewer, tenantId: "00000000-0000-0000-0000-000000000000" };
     await expect(validateSheet(foreign, sheetId)).rejects.toThrow(/não encontrada/);
+  });
+});
+
+describe("exclusion from the exam for absences", () => {
+  it("excludes a student below the attendance minimum, and lifts it when the faltas are justified", async () => {
+    const db = await getDb();
+    // Gestão de Projectos de Software (EI203) is "submetida" in the seed: the Área Académica returns it.
+    const [sheet] = await db
+      .select({ id: schema.gradeSheets.id, offeringId: schema.gradeSheets.offeringId, lecturerUserId: schema.lecturers.userId })
+      .from(schema.gradeSheets)
+      .innerJoin(schema.offerings, eq(schema.offerings.id, schema.gradeSheets.offeringId))
+      .innerJoin(schema.disciplines, eq(schema.disciplines.id, schema.offerings.disciplineId))
+      .innerJoin(schema.lecturers, eq(schema.lecturers.id, schema.offerings.lecturerId))
+      .where(and(eq(schema.disciplines.code, "EI203"), eq(schema.gradeSheets.epoch, "normal")));
+    const [owner] = await db.select().from(schema.users).where(eq(schema.users.id, sheet.lecturerUserId!));
+    const teacher = await viewerFor(owner.email);
+    const enrolled = await db
+      .select({ studentId: schema.offeringEnrollments.studentId })
+      .from(schema.offeringEnrollments)
+      .where(eq(schema.offeringEnrollments.offeringId, sheet.offeringId));
+    const absentee = enrolled[0].studentId;
+
+    // Thirty submitted lessons the student missed and everyone else attended.
+    const sessions = await db
+      .insert(schema.attendanceSessions)
+      .values(
+        Array.from({ length: 30 }, (_, i) => ({
+          tenantId: teacher.tenantId,
+          offeringId: sheet.offeringId,
+          sessionDate: `2026-03-${String(i + 1).padStart(2, "0")}`,
+          startsAt: "06:30",
+          status: "submetida" as const,
+          submittedAt: new Date(),
+        })),
+      )
+      .returning();
+    await db.insert(schema.attendanceRecords).values(
+      sessions.flatMap((ses) =>
+        enrolled.map((e) => ({
+          tenantId: teacher.tenantId,
+          sessionId: ses.id,
+          offeringId: sheet.offeringId,
+          studentId: e.studentId,
+          sessionDate: ses.sessionDate,
+          status: e.studentId === absentee ? ("falta" as const) : ("presente" as const),
+        })),
+      ),
+    );
+
+    // The student has no grade yet: the pauta still lists them, as excluded.
+    const [old] = await db
+      .select({ id: schema.grades.id })
+      .from(schema.grades)
+      .where(and(eq(schema.grades.gradeSheetId, sheet.id), eq(schema.grades.studentId, absentee)));
+    await db.delete(schema.gradeAuditLog).where(eq(schema.gradeAuditLog.gradeId, old.id));
+    await db.delete(schema.grades).where(eq(schema.grades.id, old.id));
+
+    await returnSheet(reviewer, sheet.id, "Rever as presenças");
+    const detail = await getSheetDetail(teacher, sheet.id);
+    const row = detail.roster.find((r) => r.studentId === absentee)!;
+    expect(row.excludedForAbsence).toBe(true);
+    expect(row.attendanceRate).toBeLessThan(0.75);
+
+    // No exam grade for an excluded student.
+    await expect(
+      saveGrades(teacher, sheet.id, [{ studentId: absentee, continuous: 12, exam: 14, examAbsent: false }], ""),
+    ).rejects.toThrow(/excluídos do exame por faltas/);
+
+    // Submitting gives them an "excluido" grade without any grade typed in.
+    await submitSheet(teacher, sheet.id);
+    const [g] = await db
+      .select()
+      .from(schema.grades)
+      .where(and(eq(schema.grades.gradeSheetId, sheet.id), eq(schema.grades.studentId, absentee)));
+    expect(g).toMatchObject({ result: "excluido", excludedForAbsence: true, continuous: null, final: null });
+
+    // The Secretaria accepts the justifications: the exclusion lifts, and the missing grade now blocks validation.
+    await db
+      .update(schema.attendanceRecords)
+      .set({ status: "justificada" })
+      .where(
+        and(
+          eq(schema.attendanceRecords.studentId, absentee),
+          inArray(
+            schema.attendanceRecords.sessionId,
+            sessions.map((x) => x.id),
+          ),
+        ),
+      );
+    await expect(validateSheet(reviewer, sheet.id)).rejects.toThrow(/notas por lançar/);
+    const [lifted] = await db.select().from(schema.grades).where(eq(schema.grades.id, g.id));
+    expect(lifted).toMatchObject({ result: "pendente", excludedForAbsence: false });
   });
 });

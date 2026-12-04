@@ -159,6 +159,23 @@ async function submittedCounts(db: DB, tenantId: string, offeringIds: string[], 
   return map;
 }
 
+/**
+ * Students of an offering who have lost the right to sit its exams: below the
+ * institution's attendance minimum, counted on submitted lessons only, and
+ * only once there are enough lessons for the rate to mean something (the same
+ * threshold as the warnings). Used by the pauta workflow.
+ */
+export async function absenceExclusions(db: DB, tenantId: string, offeringId: string) {
+  const policy = await loadPolicy(db, tenantId);
+  const counts = await submittedCounts(db, tenantId, [offeringId]);
+  const excluded = new Map<string, AttendanceSummary>();
+  for (const [key, c] of counts) {
+    const summary = summarise(c, policy);
+    if (summary.standing === "limite" && summary.alertsDue) excluded.set(key.slice(offeringId.length + 1), summary);
+  }
+  return excluded;
+}
+
 /* ───────────────────────── Alerts ───────────────────────── */
 
 /**

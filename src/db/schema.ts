@@ -8,6 +8,7 @@
  * not need a schema rewrite.
  */
 import { sql } from "drizzle-orm";
+import type { DocumentContent, DocumentKind } from "@/lib/documents";
 import {
   type AnyPgColumn,
   bigint,
@@ -131,6 +132,8 @@ export const documentStatus = pgEnum("document_status", [
   "solicitado",
   "em_processamento",
   "disponivel",
+  "levantado",
+  "recusado",
 ]);
 
 /* ─────────────────────────── Tenant ─────────────────────────── */
@@ -466,7 +469,11 @@ export const offerings = pgTable(
       .references(() => classGroups.id),
     lecturerId: uuid("lecturer_id").references(() => lecturers.id),
   },
-  (t) => [index("offerings_tenant_idx").on(t.tenantId, t.semesterId)],
+  (t) => [
+    index("offerings_tenant_idx").on(t.tenantId, t.semesterId),
+    // A turma takes a disciplina once a semester, however often "Abrir disciplinas" is clicked.
+    uniqueIndex("offerings_class_discipline_semester_uq").on(t.classGroupId, t.disciplineId, t.semesterId),
+  ],
 );
 
 /** Inscrição do estudante numa disciplina. */
@@ -531,6 +538,8 @@ export const grades = pgTable(
     continuous: grade("continuous"),
     exam: grade("exam"),
     examAbsent: boolean("exam_absent").notNull().default(false),
+    /** Below the attendance minimum when the pauta was last computed: no exam, result "excluido". */
+    excludedForAbsence: boolean("excluded_for_absence").notNull().default(false),
     final: grade("final"),
     result: gradeResult("result").notNull().default("pendente"),
     updatedBy: uuid("updated_by").references(() => users.id),
@@ -579,6 +588,8 @@ export const examSessions = pgTable(
     offeringId: uuid("offering_id")
       .notNull()
       .references(() => offerings.id),
+    /** Prova de frequência (during the semester) or exame (in an exam epoch). */
+    kind: text("kind").$type<"frequencia" | "exame">().notNull().default("exame"),
     epoch: assessmentEpoch("epoch").notNull().default("normal"),
     startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
     durationMinutes: smallint("duration_minutes").notNull().default(120),
@@ -883,17 +894,36 @@ export const academicDocuments = pgTable(
     studentId: uuid("student_id")
       .notNull()
       .references(() => students.id),
-    kind: text("kind")
-      .$type<
-        "declaracao_matricula" | "declaracao_frequencia" | "certificado_notas" | "historico"
-      >()
-      .notNull(),
+    /** One of DOCUMENT_KINDS in src/lib/documents.ts. */
+    kind: text("kind").$type<DocumentKind>().notNull(),
     title: text("title").notNull(),
+    /** What the student needs it for ("para efeitos de bolsa de estudo"); printed on declarations. */
+    purpose: text("purpose"),
     status: documentStatus("status").notNull().default("solicitado"),
     requestedAt: createdAt(),
+    /** Who took the request in hand, and when. */
+    processedBy: uuid("processed_by").references(() => users.id),
+    processedAt: timestamp("processed_at", { withTimezone: true }),
+    issuedBy: uuid("issued_by").references(() => users.id),
     issuedAt: timestamp("issued_at", { withTimezone: true }),
+    collectedBy: uuid("collected_by").references(() => users.id),
+    collectedAt: timestamp("collected_at", { withTimezone: true }),
+    rejectedBy: uuid("rejected_by").references(() => users.id),
+    rejectedAt: timestamp("rejected_at", { withTimezone: true }),
+    rejectionReason: text("rejection_reason"),
+    /** Printed on the issued document so anyone can check it is genuine: 16 hex characters, random. */
+    verificationCode: text("verification_code"),
+    /** What the document says, frozen when it is issued: later changes to the record don't rewrite it. */
+    content: jsonb("content").$type<DocumentContent>(),
   },
-  (t) => [index("documents_tenant_student_idx").on(t.tenantId, t.studentId)],
+  (t) => [
+    index("documents_tenant_student_idx").on(t.tenantId, t.studentId),
+    uniqueIndex("documents_verification_uq").on(t.verificationCode),
+    // One open request per document kind: asking twice doesn't make it come faster.
+    uniqueIndex("documents_open_request_uq")
+      .on(t.studentId, t.kind)
+      .where(sql`${t.status} in ('solicitado', 'em_processamento')`),
+  ],
 );
 
 /**

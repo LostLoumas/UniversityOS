@@ -68,7 +68,7 @@ export default async function PautaPage({ params }: PageProps<"/estudante/pautas
                     <GradeValue value={r.final} className="font-semibold" />
                   </td>
                   <td>
-                    <ResultPill result={r.result} />
+                    <ResultPill result={r.result} excludedForAbsence={r.excludedForAbsence} />
                   </td>
                 </tr>
               ))}

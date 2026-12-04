@@ -73,6 +73,7 @@ async function CurrentSemester({
     examAbsent: d.grade?.examAbsent,
     final: d.grade?.final ?? null,
     result: d.grade?.result ?? "pendente",
+    excludedForAbsence: d.grade?.excludedForAbsence,
     pending: !d.grade,
   }));
   const published = rows.filter((r) => !r.pending).length;
@@ -146,6 +147,7 @@ async function History({ viewer, rules }: { viewer: V; rules: Rules }) {
                 examAbsent: g.examAbsent,
                 final: g.final,
                 result: g.result,
+                excludedForAbsence: g.excludedForAbsence,
               }))}
             />
           </Card>
@@ -211,7 +213,7 @@ async function Progress({ viewer, durationYears }: { viewer: V; durationYears: n
                   </p>
                 </div>
                 <GradeValue value={g.final} className="text-[17px] font-semibold" />
-                <ResultPill result={g.result} />
+                <ResultPill result={g.result} excludedForAbsence={g.excludedForAbsence} />
               </li>
             ))}
           </ul>

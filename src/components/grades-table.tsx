@@ -11,6 +11,7 @@ export type GradeRow = {
   examAbsent?: boolean;
   final: number | null;
   result: GradeResult;
+  excludedForAbsence?: boolean;
   note?: string;
   pending?: boolean; // pauta not yet published
 };
@@ -66,7 +67,7 @@ export function GradesTable({ rows, rules }: { rows: GradeRow[]; rules: GradingR
                       />
                     </td>
                     <td>
-                      <ResultPill result={r.result} />
+                      <ResultPill result={r.result} excludedForAbsence={r.excludedForAbsence} />
                     </td>
                   </>
                 )}
@@ -106,7 +107,7 @@ export function GradesTable({ rows, rules }: { rows: GradeRow[]; rules: GradingR
                     Exame{" "}
                     <b className="font-mono font-medium text-ink">{r.examAbsent ? "F" : (r.exam ?? "—")}</b>
                   </span>
-                  <ResultPill result={r.result} />
+                  <ResultPill result={r.result} excludedForAbsence={r.excludedForAbsence} />
                 </div>
               </>
             )}

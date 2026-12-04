@@ -6,7 +6,7 @@ Everything is in Portuguese (Angola): amounts in Kwanza (Kz), dates as DD/MM/YYY
 
 ## What we have so far
 
-**Status, December 2026.** The base portal is done, and so is Phase 1 of the roadmap, the Tesouraria: a real payments ledger, the cashier's screens, numbered receipts with a public check, and payment instructions for students that match how the Tesouraria works. Phase 2, attendance, is done too: docentes take the roll lesson by lesson, students see their attendance and ask for absences to be justified, and the Secretaria follows who is near the limit. Sign-in for every role, student registration and activation, publishing a pauta, the whole Tesouraria path and the lecturer's roll call are covered by browser tests, on top of 164 unit and integration tests; CI runs both on every pull request.
+**Status, December 2026.** The base portal is done, and so is Phase 1 of the roadmap, the Tesouraria: a real payments ledger, the cashier's screens, numbered receipts with a public check, and payment instructions for students that match how the Tesouraria works. Phase 2, attendance, is done too: docentes take the roll lesson by lesson, students see their attendance and ask for absences to be justified, the Secretaria follows who is near the limit, and pautas exclude from the exam whoever falls below the minimum. The Secretaria now also processes document requests (issued declarations and certificates carry a code anyone can check) and keeps each turma's timetable and test and exam dates. Sign-in for every role, student registration and activation, grade entry and publishing a pauta, the whole Tesouraria path, the lecturer's roll call, issuing a document and building a timetable are covered by browser tests, on top of 186 unit and integration tests; CI runs both on every pull request.
 
 | Area | Who uses it | What works | Where |
 |---|---|---|---|
@@ -14,31 +14,28 @@ Everything is in Portuguese (Angola): amounts in Kwanza (Kz), dates as DD/MM/YYY
 | Grade entry | Docente | Enter avaliação contínua and exam grades for assigned disciplinas, submit the pauta, see what was returned and why | `/docente` |
 | Roll call | Docente | Open a lesson of an assigned disciplina, mark each student present, late, absent or justified, save as a draft and submit; correct within a set number of days, with a reason; history per disciplina and turma | `/docente/presencas` |
 | Attendance follow-up | Secretaria Académica | Attendance per student and disciplina with filters by faculty, course, turma and disciplina; who is near or below the minimum; CSV export; justification requests; corrections after the docente's deadline | `/academico/presencas` |
-| Pauta review | Secretaria Académica | Validate, return with a reason, or publish submitted pautas; every change is audited | `/academico` |
+| Pauta review | Secretaria Académica | Validate, return with a reason, or publish submitted pautas; students below the attendance minimum are shown as *Excluído por faltas*; every change is audited | `/academico` |
+| Document requests | Secretaria Académica | Requests in order of arrival; take one in hand, issue it (its content is frozen and it gets a verification code), refuse it with an explanation, record its collection; the student is told and prints the digital copy | `/academico/documentos` |
+| Timetables and exam dates | Secretaria Académica | Each turma's weekly lessons and its frequências and exames per semester; clashes in the turma, the room or the docente are refused; students and the docente are told of every test set, moved or cancelled | `/academico/horarios` |
 | Grading regulation | Secretaria Académica | Scale, pass mark, weights, exam admission and exemption rules, rounding, with live preview | `/academico/regulamento` |
 | Student registration | Secretaria Académica | Register one student or import a CSV spreadsheet; automatic student number, institutional email, turma enrolment and fees; printable registration slip with activation code | `/academico/estudantes` |
 | Account activation | Students and staff | First access with the code from the slip, BI and student number or email; the person chooses their own password | `/ativar` |
 | Tesouraria | Tesouraria | Find a student, record a payment against a charge and print the numbered receipt; reverse a payment or cancel a charge with a reason; debtors list with a CSV download; daily cash closing by method and by cashier | `/tesouraria` |
-| Receipt check | Anyone, no sign-in | Type the code printed on a receipt to see whether it is genuine and still valid: university, receipt number, date, amount, what was paid and the payer's first name and initials | `/verificar` |
+| Receipt and document check | Anyone, no sign-in | Type the code printed on a receipt or an issued document to see whether it is genuine (and a receipt still valid): university, receipt number or document, date, amount, and the holder's first name and initials | `/verificar` |
 | Fee plans | Secretaria, Tesouraria | Matrícula and monthly propina per course and academic year | `/academico/propinas` |
 | Payment reminders and late fees | Automatic | Notice N days before each due date; one late fee per late propina, from a start date; both follow what the Tesouraria records | Student portal, `/api/tarefas/propinas` |
 | Staff accounts | Administrador | Create docentes, Secretaria, Tesouraria and administrators; change role; reissue access; suspend and reactivate | `/admin/utilizadores` |
 | Permissions and scope | Administrador | Fixed permissions per role, extra permissions per person, and limiting a person to one faculty or course | `/admin/permissoes`, each person's page |
 | Academic structure | Administrador | Faculties, departments, courses, curriculum, academic calendar, turmas, opening disciplinas and assigning docentes | `/admin/estrutura` |
 | University settings | Administrador | Identification, contacts, email domain, pauta visibility, payment reminders and late fees, attendance rules | `/admin/definicoes` |
-| Activity log | Administrador | Sign-ins, failed attempts (the first of a burst and the lock), account and permission changes, registrations, every pauta step, payments, reversals and cancelled charges, submitted and corrected lessons and justification decisions, structure and settings changes | `/admin/actividade` |
+| Activity log | Administrador | Sign-ins, failed attempts (the first of a burst and the lock), account and permission changes, registrations, every pauta step, payments, reversals and cancelled charges, submitted and corrected lessons and justification decisions, document requests and each step on them, timetable and exam changes, structure and settings changes | `/admin/actividade` |
 | Sign-in protection | Everyone | One answer for unknown email, wrong password and unactivated account; an account is locked for 15 minutes after 5 wrong passwords, an address after 20; activation limited to 10 wrong attempts per address | `/entrar`, `/ativar` |
 
-Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → *Phase 1:* production guards, sign-in throttling and CI → payments ledger → Tesouraria permissions → Tesouraria operations → Tesouraria screens, public receipt check, student payment instructions and browser tests → *Phase 2:* attendance.
+Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → *Phase 1:* production guards, sign-in throttling and CI → payments ledger → Tesouraria permissions → Tesouraria operations → Tesouraria screens, public receipt check, student payment instructions and browser tests → *Phase 2:* attendance → duplicate offerings refused, exam exclusion for absences, document requests, timetables and exam dates.
 
 The technical audit that planned Phase 1, with a status line for each step and the findings still open for later phases, is in [docs/audit/phase-0-technical-audit.md](docs/audit/phase-0-technical-audit.md).
 
 ## Not built yet
-
-These parts of the student portal show data from the demo seed, but no staff screen creates or updates it yet:
-
-- **Timetable and exam dates**: no screen to create the horário or schedule frequências and exames.
-- **Document requests**: students can request a document, but no Secretaria screen processes the request or marks it ready.
 
 Payments, as far as Phase 1 goes:
 
@@ -53,10 +50,20 @@ Attendance, as far as Phase 2 goes:
 - **Justification documents** are handed in at the Secretaria; the portal takes the student's explanation, not an upload.
 - **No QR or self check-in**: the docente takes the roll.
 - **Planned lessons are not counted in advance**: the percentage is over the lessons submitted so far, so a student's figure moves as the semester goes on, and nobody is told "you can still miss N lessons".
-- **Exam admission is not blocked automatically**: being below the minimum is shown and warned about, but pautas don't yet mark the student as excluded.
+- **Exclusion for absences has no override**: a student below the minimum is excluded from the exam until justifications bring them back above it; there is no "admitted by decision of the director" exception. It applies from the 4th submitted lesson.
 - **No lesson calendar beyond the timetable**: holidays and cancelled lessons aren't recorded; a lesson that didn't happen simply has no roll call.
 - **Notes on a mark** (observações) are typed on wide screens only; on a phone the roll call shows the four marks.
 - **Concurrency** (two people editing one lesson) is tested on the embedded database, not yet on a production PostgreSQL server.
+
+Documents and timetables:
+
+- **No fee for documents**: issuing a declaration or certificate creates no emolumento charge; charge it at the Tesouraria if the university requires one.
+- **No PDF made by the server**: issued documents are printed (or saved as PDF) from the browser; the original is signed and stamped by hand.
+- **Document kinds are fixed in code** (`src/lib/documents.ts`: label, explanation, indicative time in working days); the administrator can't add kinds. Public holidays don't count in the indicative time.
+- **An issued document can't be revoked**: there is no annulment that would make its code check as invalid.
+- **Rooms are free text**: no list of rooms with capacities; "Sala B-12" and "sala b-12" are the same room for clash checks.
+- **One weekly pattern per semester**: no alternating weeks or one-off changes (a lesson moved for one week is simply recorded at its real time in the roll call).
+- **Exam clashes are checked per turma and room**, not per student: a student taking a disciplina in another turma could be given two tests at once.
 
 Also not built:
 
@@ -65,7 +72,6 @@ Also not built:
 - **Email and SMS**: notifications appear only inside the portal.
 - **Self-service password reset**: a forgotten password is reset by the Secretaria (students) or the administrator (staff) issuing a new code.
 - **Several universities in one deployment**: the data is ready for it (see *Multi-university readiness*), but each deployment serves one.
-- **A browser test for grade entry**: a docente entering grades is covered by the integration tests only.
 
 ## Try it
 
@@ -93,12 +99,14 @@ To start again from fresh demo data, stop the dev server and run `npm run db:res
 ### A quick tour to check everything
 
 1. **Docente**: open a pauta in *Por lançar*, enter the missing grades, change an existing grade (a reason is required), and submit. Then in *Presenças*, open *Matemática Discreta*, open the folha of a timetabled lesson without one, mark one student *F* and the rest with *Marcar os restantes como presentes*, save the draft and submit. Open it again and change a mark: a reason is asked for, and the change shows in the lesson's history.
-2. **Área Académica**: the pauta appears in *Por validar*. Return it with a reason, or validate and then publish it.
+2. **Área Académica**: the pauta appears in *Por validar*. Return it with a reason, or validate and then publish it. In *Sistemas Operativos* (also waiting), Edvânia is *Excluído por faltas*: her attendance there is below the minimum.
 3. **Estudante**: published grades appear in *Notas* and *Pautas*. *Presenças* shows the percentage per disciplina (Sistemas Operativos is below the minimum, with a warning in *Notificações*); open a disciplina to see each lesson and ask for an absence to be justified. In *Propinas*, a propina that is past its due date has a separate late fee, and one due within 10 days produces a reminder in *Notificações*. This needs fresh demo data, and which months are affected depends on today's date.
 4. **Tesouraria**: search for *Edvânia*, record a payment on her overdue propina and print the receipt; reverse it from the receipt page and see the charge reopen; cancel a future propina with a reason. Then check *Fecho de caixa* (the reversed receipt is listed but not counted) and *Dívidas* with its CSV. Type a receipt's verification code at `/verificar` without signing in, before and after the reversal. Sign in as the student to see the receipt, the notifications and *Como pagar* under *Propinas*.
 5. **Área Académica → Presenças**: filter by disciplina or *Em risco*, export the CSV, and decide the justification requests (one is waiting in the demo data); accepting turns the falta into a justified absence for the student.
-6. **Área Académica → Estudantes**: register a student, print the slip, then sign out and activate the account at `/ativar` with the code. Try *Importar* with the downloadable template.
-7. **Administração**:
+6. **Área Académica → Documentos**: open Edvânia's *Certificado de notas* (in preparation), issue it, then record its collection. Sign in as the student to open and print it from *Documentos*, and type its verification code at `/verificar`. Refuse one of the other requests with an explanation and see it in the student's list.
+7. **Área Académica → Horários**: open turma *EI1-M1* (first year, no timetable yet), add a lesson on Monday at 08:00 in *Sala B-12* (refused: EI2-M1 is there), then in another room (refused too if its docente teaches EI2-M1 then), then on Saturday; set a prova de frequência. In *EI2-M1*, a slot with recorded lessons can be changed but not deleted.
+8. **Área Académica → Estudantes**: register a student, print the slip, then sign out and activate the account at `/ativar` with the code. Try *Importar* with the downloadable template.
+9. **Administração**:
    - create a staff account, then give a docente the extra permission to validate pautas;
    - limit the Secretaria to *Faculdade de Ciências Económicas e Gestão*, then sign in as Área Académica: no pautas or students appear, and *Regulamento* is gone;
    - suspend an account and try to sign in with it;
@@ -123,7 +131,7 @@ Sign-in throttling counts failures per email and per client address. The address
 
 ## Scripts and tests
 
-- `npm test`: 164 tests in 17 files, against an in-memory database seeded with the demo university:
+- `npm test`: 186 tests in 20 files, against an in-memory database seeded with the demo university:
   - grading engine and its examples;
   - registration rules and CSV parsing;
   - the grade workflow, including notifications;
@@ -140,8 +148,12 @@ Sign-in throttling counts failures per email and per client address. The address
   - the payments ledger: invoice status from payments, reversals, receipt numbering under concurrency, the database's refusals, and late fees on partly paid propinas;
   - attendance calculations: late arrivals as absences, justified absences, thresholds, the edit window, times and dates;
   - attendance: who may take the roll, lesson dates, duplicate lessons and marks, enrolled students only, drafts hidden, submitting, stale and simultaneous saves, corrections with reasons and their history, the docente's deadline and the Secretaria after it, students seeing only their own marks, justification requests and decisions, warnings, the overview and scope;
-  - the attendance permissions, and saving the attendance rules in Definições.
-- `npm run test:e2e`: builds the app and runs the browser tests (`e2e/`, Playwright) against a fresh demo university in `.data/pglite-e2e`, deleted before each run. They sign in as every role, register a student who then activates the account, validate and publish a pauta, follow a payment from the Tesouraria to the printed receipt, the public check, the student's portal, a reversal and the cash closing, and follow a lesson from the docente's roll call (draft, submit, a refused duplicate) to the student's justification request, the Secretaria's decision, a later correction with a reason, and the attendance export. Locally they use the installed Google Chrome; elsewhere run `npx playwright install chromium` once.
+  - the attendance permissions, and saving the attendance rules in Definições;
+  - exclusion from the exam for absences: the outcome rule, the pauta from saving to submission, lifting it when absences are justified;
+  - opening a turma's disciplinas twice, at the same time, still opens each once;
+  - document requests: one open request per kind, none while propinas are overdue, the Secretaria's steps and their refusals, scope, frozen content, the student's copy, the public check, working-day deadlines;
+  - timetables and exam dates: times and dates as typed, Luanda time, clashes by turma, room and docente, slots with recorded lessons, scope, and who is told about a test.
+- `npm run test:e2e`: builds the app and runs the browser tests (`e2e/`, Playwright) against a fresh demo university in `.data/pglite-e2e`, deleted before each run. They sign in as every role, register a student who then activates the account, validate and publish a pauta, follow a payment from the Tesouraria to the printed receipt, the public check, the student's portal, a reversal and the cash closing, follow a lesson from the docente's roll call (draft, submit, a refused duplicate) to the student's justification request, the Secretaria's decision, a later correction with a reason, and the attendance export, enter and correct grades and submit a pauta, issue a requested certificate and check its code publicly, and build a turma's timetable with a refused room clash and a test date. Locally they use the installed Google Chrome; elsewhere run `npx playwright install chromium` once.
 - `npm run typecheck`, `npm run lint`, `npm run build`
 - CI (`.github/workflows/ci.yml`) runs lint, type check, tests, a check that every schema change has a migration, the build and the browser tests on every pull request and on `main`; when the browser tests fail, their report and traces are kept for a week.
 - `npm run db:generate`: create a migration after editing `src/db/schema.ts`
@@ -152,10 +164,10 @@ Sign-in throttling counts failures per email and per client address. The address
 ```
 src/app/estudante     student portal
 src/app/docente       grade entry and roll call
-src/app/academico     Secretaria Académica: pautas, students, attendance, fee plans, regulation
+src/app/academico     Secretaria Académica: pautas, students, attendance, documents, timetables, fee plans, regulation
 src/app/admin         Administração
 src/app/tesouraria    Tesouraria: payments, receipts, debtors, cash closing
-src/app/verificar     public receipt check
+src/app/verificar     public check of receipts and issued documents
 src/app/ativar        account activation
 src/app/actions       server actions (forms)
 src/app/api/tarefas   scheduled tasks
@@ -163,6 +175,8 @@ src/lib/dal           data layer: every query, permission and scope check
 src/lib/permissions.ts  roles and permissions
 src/lib/grading.ts    grading engine
 src/lib/attendance.ts attendance rules and calculations
+src/lib/documents.ts  document kinds and request states
+src/lib/timetable.ts  timetable and exam-date rules
 src/db                schema, connection, demo seed
 drizzle/              migrations
 e2e/                  browser tests (Playwright)
@@ -182,7 +196,7 @@ The deployment currently serves one university, chosen by `DEFAULT_TENANT_SLUG` 
 
 ### Academic structure
 
-Universidade → Faculdades → Departamentos → Cursos → Disciplinas (plano curricular, by year and semester). Each academic year has semesters. A **turma** groups students of one course, year and regime (regular, pós-laboral, fim de semana). An **offering** is a disciplina taught to a turma in a semester by a docente.
+Universidade → Faculdades → Departamentos → Cursos → Disciplinas (plano curricular, by year and semester). Each academic year has semesters. A **turma** groups students of one course, year and regime (regular, pós-laboral, fim de semana). An **offering** is a disciplina taught to a turma in a semester by a docente; a turma takes each disciplina once a semester (a unique index; *Abrir disciplinas* can be clicked twice, or by two people at once, and opens each once).
 
 ### Configurable grading
 
@@ -205,6 +219,8 @@ rascunho ──submit──▶ submetida ──validate──▶ validada ──
 5. Students read grades only through `src/lib/dal/student.ts`, whose queries join pautas with `status = 'publicada'`. Unpublished or unapproved grades never reach the student portal.
 
 Every grade edit and every transition is written to `grade_audit_log` (user, timestamp, old and new value, reason) and shown on the lecturer and reviewer screens.
+
+**Exclusion for absences.** A student whose attendance in the disciplina is below the minimum in *Definições → Presenças* (submitted lessons only, from the 4th one) is excluded from the exam: the pauta shows *Excluído por faltas* with the percentage, the exam grade can't be entered, and the result is *excluído* whatever the grades, without needing any grade typed in. It is worked out again on every save, on submission and on validation, so a justification accepted in the meantime lifts it; a pauta validated or published keeps it as it was then (`grades.excluded_for_absence`).
 
 How classmates appear on a published pauta is a per-university setting (`pautaVisibility`): full names, student numbers only (the default), or only the student's own row.
 
@@ -247,6 +263,8 @@ The Tesouraria permissions: *registar pagamentos* and *ver relatórios da tesour
 | Registar estudantes | ✓ | | ✓ |
 | Consultar presenças | ✓ | | ✓ |
 | Corrigir presenças e decidir justificações | ✓ | | ✓ |
+| Tratar pedidos de documentos | ✓ | | ✓ |
+| Gerir horários e calendário de provas | ✓ | | ✓ |
 | Definir planos de propinas | ✓ | ✓ | ✓ |
 | Registar pagamentos | | ✓ | ✓ |
 | Ver relatórios da tesouraria | | ✓ | ✓ |
@@ -295,9 +313,9 @@ The cashier's area (`/tesouraria`, on top of the operations above). A Tesouraria
 - **Fecho de caixa** (`/tesouraria/caixa`): one day at a time. Every receipt issued that day is listed by number, reversed ones marked and left out of the totals; totals by method and by cashier, cash on its own to count against the till, and the reversals made that day. Printable. With the reports permission, any cashier's day; without it, only one's own.
 - **Dívidas** (`/tesouraria/dividas`): students with charges past their due date, largest debt first, with a CSV download for Excel or LibreOffice (semicolons, comma decimals, formulas neutralised).
 
-### Receipt check
+### Receipt and document check
 
-`/verificar` is public: whoever is handed a receipt (an employer, a scholarship office, a parent) types the code printed at its foot and sees what the university has on record, to compare with the paper (`src/lib/dal/verification.ts`).
+`/verificar` is public: whoever is handed a receipt or an issued declaration or certificate (an employer, a scholarship office, a parent) types the code printed at its foot and sees what the university has on record, to compare with the paper (`src/lib/dal/verification.ts`). For a document it shows the university, the document's title, the date it was issued and the holder's first name and initials.
 
 - **What it shows**: valid or reversed (with the date, never the reason), the university and its NIF, receipt number, payment date and time, what was paid, the amount, and the payer's first name and initials (*Edvânia M. S.*). Never the student number, BI, course or full name.
 - **Codes however typed**: lower case, spaces or no dashes all work; the result page's address carries the tidy code, so a receipt link can be shared. That page is kept out of search engines and sends no referrer.
@@ -326,3 +344,24 @@ Rules and calculations in `src/lib/attendance.ts`; queries, permissions and chan
 - **Rules** in *Definições → Presenças*: minimum attendance (75 %), warning level (85 %), late arrivals per absence (3, or 0 for never) and days the docente may correct (7). Databases created before these settings use those defaults.
 - **Attendance recorded before this module** (demo data, or an older database) was turned into submitted lessons by the migration, one per disciplina and day at its timetable time, without changing any mark.
 
+### Document requests
+
+Kinds and states in `src/lib/documents.ts`; queries, permissions and changes in `src/lib/dal/documents.ts` (migration 0010).
+
+```
+solicitado ──▶ em_processamento ──▶ disponivel ──▶ levantado
+     │                │
+     └────────────────┴──▶ recusado (with an explanation)
+```
+
+- **Asking**: the student picks a declaração de matrícula, declaração de frequência or certificado de notas and may say what it is for (printed on the declaration). One open request per kind (a unique index); none while propinas are overdue.
+- **The Secretaria** (*tratar pedidos de documentos*, within its âmbito) sees requests in order of arrival, those past their indicative time flagged; takes one in hand, issues it or refuses it with an explanation, and records when the student collected the signed original. Each step keeps who and when and goes to the activity log; the student is notified when it is ready or refused. Each step is conditional on the state the screen showed, so two people can't both issue a request.
+- **Issuing** freezes what the document says (the student's record and, for a certificate, the disciplinas passed with their grades, credits and average) and gives it a random 16-character verification code. The student opens and prints the digital copy from *Documentos*; a reprint next year says what it said then.
+
+### Timetables and exam dates
+
+Rules in `src/lib/timetable.ts`; queries and changes in `src/lib/dal/timetable.ts`; tables `schedule_entries` and `exam_sessions` (migration 0011 adds frequência or exame).
+
+- **Weekly lessons**: per turma and semester, each a disciplina, day (Monday to Saturday), start and end (06:00 to 23:00), room and kind. A lesson can't overlap another of the same turma, in the same room, or of the same docente that semester; lessons that only touch (09:30 end, 09:30 start) are fine. A slot with recorded roll calls can be moved but not deleted; recorded lessons keep their own date and time.
+- **Tests and exams**: kind (frequência or exame), época, date, time, duration and room; one can't overlap another of the same turma or in the same room. Setting, moving or cancelling one notifies the enrolled students and the docente (cancelling only if it hadn't happened yet).
+- Checks and writes run under one lock per university, so two people saving at once can't both pass. Every change goes to the activity log, linked to the turma's timetable. Students see the result in *Horário* and on their home page.

@@ -20,6 +20,8 @@ export type GradeInput = {
   continuous: number | null;
   exam: number | null;
   examAbsent?: boolean;
+  /** Below the attendance minimum: loses the right to sit the exam, whatever the grades. */
+  excludedForAbsence?: boolean;
 };
 
 export type GradeResult =
@@ -77,6 +79,10 @@ export function validateRules(rules: GradingRules): string[] {
 
 export function computeOutcome(input: GradeInput, rules: GradingRules): GradeOutcome {
   const { continuous, exam, examAbsent } = input;
+  // Exclusion for absences comes first: it needs no grade, and no grade undoes it.
+  if (input.excludedForAbsence) {
+    return { final: continuous === null ? null : roundGrade(continuous, rules), result: "excluido" };
+  }
   if (continuous === null) return { final: null, result: "pendente" };
 
   const c = roundGrade(continuous, rules);
@@ -96,6 +102,11 @@ export function computeOutcome(input: GradeInput, rules: GradingRules): GradeOut
 
   if (rules.examMin !== null && exam < rules.examMin) return { final, result: "reprovado" };
   return { final, result: final >= rules.passMark ? "aprovado" : "reprovado" };
+}
+
+/** "Excluído por faltas" when the exclusion came from attendance, otherwise the plain label. */
+export function resultLabel(result: GradeResult, excludedForAbsence = false) {
+  return result === "excluido" && excludedForAbsence ? "Excluído por faltas" : RESULT_LABEL[result];
 }
 
 export function isPassing(result: GradeResult) {

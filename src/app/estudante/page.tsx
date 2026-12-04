@@ -11,6 +11,7 @@ import {
   getUpcomingExams,
 } from "@/lib/dal/student";
 import { GradeRuler } from "@/components/grade-ruler";
+import { EXAM_KIND_LABEL } from "@/lib/timetable";
 import { Card, CardHeader, GradeValue, PageHeader, Pill, ResultPill, TextLink } from "@/components/ui";
 import {
   dateParts,
@@ -155,7 +156,7 @@ export default async function StudentDashboard() {
                   <>
                     <GradeRuler value={d.grade.final} passMark={rules.passMark} className="hidden w-28 sm:block" />
                     <GradeValue value={d.grade.final} className="w-8 text-right text-[18px] font-medium" />
-                    <ResultPill result={d.grade.result} />
+                    <ResultPill result={d.grade.result} excludedForAbsence={d.grade.excludedForAbsence} />
                   </>
                 ) : (
                   <span className="text-[13px] text-ink-3">A aguardar publicação</span>
@@ -167,9 +168,9 @@ export default async function StudentDashboard() {
 
         <div className="grid content-start gap-4">
           <Card>
-            <CardHeader title="Próximos exames" action={<TextLink href="/estudante/horario">Horário</TextLink>} />
+            <CardHeader title="Próximas provas" action={<TextLink href="/estudante/horario">Horário</TextLink>} />
             {exams.length === 0 ? (
-              <p className="px-5 pb-5 text-[14px] text-ink-3">Sem exames marcados.</p>
+              <p className="px-5 pb-5 text-[14px] text-ink-3">Sem provas marcadas.</p>
             ) : (
               <ul className="space-y-1 px-3 pb-3">
                 {exams.map((e) => {
@@ -184,10 +185,11 @@ export default async function StudentDashboard() {
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[14px] font-medium">{e.discipline}</p>
                         <p className="text-[12px] text-ink-3">
-                          {formatTime(e.startsAt)} · {e.room}
+                          {EXAM_KIND_LABEL[e.kind]} · {formatTime(e.startsAt)}
+                          {e.room && ` · ${e.room}`}
                         </p>
                       </div>
-                      {days <= 14 && <Pill t="warn">{days <= 1 ? "Amanhã" : `${days} dias`}</Pill>}
+                      {days <= 14 && <Pill t="warn">{days <= 0 ? "Hoje" : days === 1 ? "Amanhã" : `${days} dias`}</Pill>}
                     </li>
                   );
                 })}

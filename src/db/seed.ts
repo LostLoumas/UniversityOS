@@ -2,6 +2,7 @@
  * Demo data for a fictional university ("Universidade Palanca", Luanda).
  * All names, numbers and amounts are invented for demonstration.
  */
+import { randomBytes } from "node:crypto";
 import type { DB } from "./index";
 import * as s from "./schema";
 import { hashPassword } from "@/lib/password";
@@ -455,6 +456,8 @@ export async function seed(db: DB) {
     ].map(([code, startsAt, room]) => ({
       tenantId,
       offeringId: offeringByCode.get(code)!.id,
+      // December's are the semester's tests (frequências); the exam epoch starts in late January.
+      kind: startsAt < "2027" ? ("frequencia" as const) : ("exame" as const),
       startsAt: new Date(startsAt),
       room,
     })),
@@ -532,6 +535,29 @@ export async function seed(db: DB) {
   const { attendancePolicy } = await import("@/lib/attendance");
   for (const offering of current) await refreshAlerts(db, tenantId, offering.id, attendancePolicy(inst.settings));
 
+  // Pautas already submitted carry the exclusions for absences their submission worked out.
+  const { absenceExclusions } = await import("@/lib/dal/attendance");
+  const { and, eq, inArray } = await import("drizzle-orm");
+  for (const offering of current) {
+    const excluded = await absenceExclusions(db, tenantId, offering.id);
+    if (!excluded.size) continue;
+    const affected = await db
+      .select({ grade: s.grades })
+      .from(s.grades)
+      .innerJoin(s.gradeSheets, eq(s.gradeSheets.id, s.grades.gradeSheetId))
+      .where(
+        and(
+          eq(s.gradeSheets.offeringId, offering.id),
+          inArray(s.gradeSheets.status, ["submetida", "validada", "publicada"]),
+          inArray(s.grades.studentId, [...excluded.keys()]),
+        ),
+      );
+    for (const { grade: g } of affected) {
+      const o = computeOutcome({ ...g, excludedForAbsence: true }, DEFAULT_RULES);
+      await db.update(s.grades).set({ excludedForAbsence: true, final: o.final, result: o.result }).where(eq(s.grades.id, g.id));
+    }
+  }
+
   /* Finance — propina 48 500 Kz/mês */
   const PROPINA = 48_500_00;
   const months = [
@@ -594,8 +620,44 @@ export async function seed(db: DB) {
     { tenantId, userId: meUser.id, kind: "academico", title: "Prova de frequência de Matemática Discreta", body: "Realiza-se a 11/12/2026, às 09:00, no Anfiteatro A.", href: "/estudante/horario", createdAt: new Date("2026-11-20T15:30:00+01:00") },
     { tenantId, userId: meUser.id, kind: "documentos", title: "Declaração de matrícula disponível", body: "Pode descarregar a declaração de matrícula 2026/2027.", href: "/estudante/documentos", readAt: new Date("2026-10-15T12:00:00+01:00"), createdAt: new Date("2026-10-14T11:00:00+01:00") },
   ]);
+  // The declaration was issued through the Secretaria's screen: frozen content and a verification code.
+  const { buildContent } = await import("@/lib/dal/documents");
+  const issuedAt = new Date("2026-10-14T11:00:00+01:00");
   await db.insert(s.academicDocuments).values([
-    { tenantId, studentId: me.id, kind: "declaracao_matricula", title: "Declaração de matrícula 2026/2027", status: "disponivel", requestedAt: new Date("2026-10-12T10:00:00+01:00"), issuedAt: new Date("2026-10-14T11:00:00+01:00") },
-    { tenantId, studentId: me.id, kind: "certificado_notas", title: "Certificado de notas — 1.º ano", status: "em_processamento", requestedAt: new Date("2026-11-28T09:00:00+01:00") },
+    {
+      tenantId,
+      studentId: me.id,
+      kind: "declaracao_matricula",
+      title: "Declaração de matrícula 2026/2027",
+      purpose: "candidatura a bolsa de estudo do INAGBE",
+      status: "disponivel",
+      requestedAt: new Date("2026-10-12T10:00:00+01:00"),
+      processedBy: academic.id,
+      processedAt: issuedAt,
+      issuedBy: academic.id,
+      issuedAt,
+      verificationCode: randomBytes(8).toString("hex").toUpperCase(),
+      content: await buildContent(db, tenantId, me.id, "declaracao_matricula", "candidatura a bolsa de estudo do INAGBE", academic.fullName),
+    },
+    {
+      tenantId,
+      studentId: me.id,
+      kind: "certificado_notas",
+      title: "Certificado de notas",
+      status: "em_processamento",
+      requestedAt: new Date("2026-11-28T09:00:00+01:00"),
+      processedBy: academic.id,
+      processedAt: new Date("2026-12-01T10:30:00+01:00"),
+    },
+    // Other students' requests waiting at the Secretaria.
+    ...students.slice(1, 4).map((st, i) => ({
+      tenantId,
+      studentId: st.id,
+      kind: (["declaracao_frequencia", "declaracao_matricula", "certificado_notas"] as const)[i],
+      title: ["Declaração de frequência 2026/2027", "Declaração de matrícula 2026/2027", "Certificado de notas"][i],
+      purpose: ["abono de família da entidade empregadora", null, "transferência para outra instituição"][i],
+      status: "solicitado" as const,
+      requestedAt: new Date(`2026-12-0${i + 1}T${String(8 + i).padStart(2, "0")}:15:00+01:00`),
+    })),
   ]);
 }

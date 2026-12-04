@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { RESULT_LABEL, type GradeResult } from "@/lib/grading";
+import { resultLabel, type GradeResult } from "@/lib/grading";
 
 export function PageHeader({
   eyebrow,
@@ -87,8 +87,8 @@ export const RESULT_TONE: Record<GradeResult, Tone> = {
   pendente: "neutral",
 };
 
-export function ResultPill({ result }: { result: GradeResult }) {
-  return <Pill t={RESULT_TONE[result]}>{RESULT_LABEL[result]}</Pill>;
+export function ResultPill({ result, excludedForAbsence = false }: { result: GradeResult; excludedForAbsence?: boolean }) {
+  return <Pill t={RESULT_TONE[result]}>{resultLabel(result, excludedForAbsence)}</Pill>;
 }
 
 export function GradeValue({ value, className = "" }: { value: number | null; className?: string }) {

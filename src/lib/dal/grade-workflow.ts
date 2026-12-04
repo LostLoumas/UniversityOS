@@ -5,6 +5,7 @@ import type { Viewer } from "@/lib/auth";
 import { computeOutcome, isValidGrade, type GradingRules } from "@/lib/grading";
 import { EPOCH_LABEL } from "@/lib/locale";
 import { can, canAny } from "@/lib/permissions";
+import { absenceExclusions } from "./attendance";
 import { resolveScheme } from "./rules";
 import { courseInScope, isCourseInScope } from "./scope";
 
@@ -18,6 +19,10 @@ import { courseInScope, isCourseInScope } from "./scope";
  * - Only the lecturer assigned to the offering enters grades and submits.
  * - Only academic administrators validate, return and publish.
  * - Every grade edit and every transition is written to grade_audit_log.
+ * - Students below the attendance minimum (submitted lessons) are excluded from
+ *   the exam: result "excluido", flagged excluded_for_absence. This is worked
+ *   out again on every save and on submission and validation, so an accepted
+ *   justification lifts it; validated and published pautas keep it as it was.
  * - Students read grades exclusively through `student.ts`, which filters on
  *   status = 'publicada'.
  */
@@ -98,6 +103,7 @@ export async function saveGrades(viewer: Viewer, sheetId: string, entries: Grade
 
   const { rules } = await resolveScheme(db, viewer.tenantId, offeringId);
   const enrolled = await enrolledStudentIds(db, viewer.tenantId, offeringId);
+  const excluded = await absenceExclusions(db, viewer.tenantId, offeringId);
 
   for (const e of entries) {
     if (!enrolled.has(e.studentId)) throw new WorkflowError("Estudante não inscrito nesta disciplina.");
@@ -123,16 +129,22 @@ export async function saveGrades(viewer: Viewer, sheetId: string, entries: Grade
       );
       if (changes.length === 0) continue;
 
+      const excludedForAbsence = excluded.has(e.studentId);
+      if (excludedForAbsence && (changes.includes("exam") || changes.includes("examAbsent")) && (e.exam !== null || e.examAbsent)) {
+        throw new WorkflowError("Há estudantes excluídos do exame por faltas: não lhes pode ser lançada nota nem falta de exame.");
+      }
+
       const isCorrection = changes.some((f) => prev && prev[f] !== null && prev[f] !== false);
       if (isCorrection && !trimmedReason) {
         throw new WorkflowError("Indique o motivo da alteração de notas já lançadas.");
       }
 
-      const outcome = computeOutcome(e, rules);
+      const outcome = computeOutcome({ ...e, excludedForAbsence }, rules);
       const values = {
         continuous: e.continuous,
         exam: e.examAbsent ? null : e.exam,
         examAbsent: e.examAbsent,
+        excludedForAbsence,
         final: outcome.final,
         result: outcome.result,
         updatedBy: viewer.userId,
@@ -184,21 +196,36 @@ async function transition(
   });
 }
 
-/** Recompute every grade with the regulation in force; returns pending count. */
-async function recompute(db: DB, tenantId: string, sheetId: string, rules: GradingRules) {
+/**
+ * Recompute every grade with the regulation and the attendance in force;
+ * returns the pending count. Students excluded for absences who have no grade
+ * yet get one ("excluido"), so the pauta lists them and can be submitted.
+ */
+async function recompute(db: DB, tenantId: string, sheetId: string, offeringId: string, rules: GradingRules) {
   const rows = await db
     .select()
     .from(grades)
     .where(and(eq(grades.tenantId, tenantId), eq(grades.gradeSheetId, sheetId)));
+  const excluded = await absenceExclusions(db, tenantId, offeringId);
+  const enrolled = await enrolledStudentIds(db, tenantId, offeringId);
   let pending = 0;
   for (const g of rows) {
-    const o = computeOutcome(g, rules);
+    const excludedForAbsence = excluded.has(g.studentId);
+    const o = computeOutcome({ ...g, excludedForAbsence }, rules);
     if (o.result === "pendente") pending++;
-    if (o.final !== g.final || o.result !== g.result) {
-      await db.update(grades).set({ final: o.final, result: o.result }).where(eq(grades.id, g.id));
+    if (o.final !== g.final || o.result !== g.result || excludedForAbsence !== g.excludedForAbsence) {
+      await db.update(grades).set({ final: o.final, result: o.result, excludedForAbsence }).where(eq(grades.id, g.id));
     }
   }
-  return { pending, total: rows.length };
+  const graded = new Set(rows.map((g) => g.studentId));
+  const missing = [...excluded.keys()].filter((id) => enrolled.has(id) && !graded.has(id));
+  if (missing.length) {
+    await db
+      .insert(grades)
+      .values(missing.map((studentId) => ({ tenantId, gradeSheetId: sheetId, studentId, excludedForAbsence: true, result: "excluido" as const })))
+      .onConflictDoNothing();
+  }
+  return { pending, total: rows.length + missing.length };
 }
 
 async function sheetTitle(db: DB, sheetId: string) {
@@ -221,7 +248,7 @@ export async function submitSheet(viewer: Viewer, sheetId: string) {
   }
   const { rules } = await resolveScheme(db, viewer.tenantId, offeringId);
   const enrolled = await enrolledStudentIds(db, viewer.tenantId, offeringId);
-  const { pending, total } = await recompute(db, viewer.tenantId, sheetId, rules);
+  const { pending, total } = await recompute(db, viewer.tenantId, sheetId, offeringId, rules);
   if (total < enrolled.size || pending > 0) {
     throw new WorkflowError("Lance as notas de todos os estudantes antes de submeter a pauta.");
   }
@@ -272,7 +299,7 @@ export async function validateSheet(viewer: Viewer, sheetId: string) {
   await assertSheetInScope(db, viewer, courseId);
   if (sheet.status !== "submetida") throw new WorkflowError("Só é possível validar pautas submetidas.");
   const scheme = await resolveScheme(db, viewer.tenantId, offeringId);
-  const { pending } = await recompute(db, viewer.tenantId, sheetId, scheme.rules);
+  const { pending } = await recompute(db, viewer.tenantId, sheetId, offeringId, scheme.rules);
   if (pending > 0) throw new WorkflowError("A pauta tem notas por lançar.");
   await transition(db, viewer, sheetId, "validacao", {
     status: "validada",
@@ -412,7 +439,18 @@ export async function getSheetDetail(viewer: Viewer, sheetId: string) {
     .limit(200);
 
   const scheme = await resolveScheme(db, viewer.tenantId, offeringId);
-  return { sheet, meta, roster, audit, scheme };
+  // Until validation, exclusions follow the attendance as it stands; after it, the pauta keeps what was validated.
+  const live = sheet.status === "rascunho" || sheet.status === "devolvida" || sheet.status === "submetida";
+  const exclusions = live ? await absenceExclusions(db, viewer.tenantId, offeringId) : null;
+  const rosterWithAttendance = roster.map((r) => {
+    const ex = exclusions?.get(r.studentId);
+    return {
+      ...r,
+      excludedForAbsence: exclusions ? Boolean(ex) : Boolean(r.grade?.excludedForAbsence),
+      attendanceRate: ex?.rate ?? null,
+    };
+  });
+  return { sheet, meta, roster: rosterWithAttendance, audit, scheme };
 }
 
 export async function listLecturerSheets(viewer: Viewer) {

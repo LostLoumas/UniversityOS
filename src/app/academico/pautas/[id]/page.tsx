@@ -8,6 +8,7 @@ import { AuditLog, WorkflowTrack } from "@/components/sheet-parts";
 import { GradeRuler } from "@/components/grade-ruler";
 import { RulesNote } from "@/components/grades-table";
 import { computeOutcome, isPassing } from "@/lib/grading";
+import { formatRate } from "@/lib/attendance";
 import { EPOCH_LABEL, formatDateTime } from "@/lib/locale";
 import { ReviewActions } from "./review-actions";
 import { can } from "@/lib/permissions";
@@ -25,13 +26,20 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
   const { sheet, meta, roster, audit, scheme } = detail;
   const rules = scheme.rules;
 
-  // Recompute with the regulation in force so reviewers see exactly what will be published.
+  // Recompute with the regulation and attendance in force so reviewers see exactly what will be published.
   const rows = roster.map((r) => {
-    const o = r.grade
-      ? computeOutcome({ continuous: r.grade.continuous, exam: r.grade.exam, examAbsent: r.grade.examAbsent }, rules)
-      : { final: null, result: "pendente" as const };
+    const o = computeOutcome(
+      {
+        continuous: r.grade?.continuous ?? null,
+        exam: r.grade?.exam ?? null,
+        examAbsent: r.grade?.examAbsent ?? false,
+        excludedForAbsence: r.excludedForAbsence,
+      },
+      rules,
+    );
     return { ...r, outcome: o };
   });
+  const excludedCount = rows.filter((r) => r.excludedForAbsence).length;
   const graded = rows.filter((r) => r.outcome.final !== null);
   const passed = rows.filter((r) => isPassing(r.outcome.result)).length;
   const avg = graded.length ? graded.reduce((s, r) => s + (r.outcome.final ?? 0), 0) / graded.length : null;
@@ -59,7 +67,11 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
       </div>
 
       <Card className="mb-4 grid grid-cols-2 gap-5 p-5 md:grid-cols-4">
-        <Stat label="Estudantes" value={rows.length} hint={`${graded.length} com nota final`} />
+        <Stat
+          label="Estudantes"
+          value={rows.length}
+          hint={`${graded.length} com nota final${excludedCount ? ` · ${excludedCount} excluído${excludedCount === 1 ? "" : "s"} por faltas` : ""}`}
+        />
         <Stat
           label="Aprovação"
           value={rows.length ? `${Math.round((passed / rows.length) * 100)}%` : "—"}
@@ -92,7 +104,12 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
                 {rows.map((r) => (
                   <tr key={r.studentId}>
                     <td className="font-mono text-[13px]">{r.number}</td>
-                    <td className="text-[14px]">{r.name}</td>
+                    <td className="text-[14px]">
+                      {r.name}
+                      {r.excludedForAbsence && r.attendanceRate !== null && (
+                        <span className="block text-[12px] text-fail">{formatRate(r.attendanceRate)} de presenças</span>
+                      )}
+                    </td>
                     <td className="text-right">
                       <GradeValue value={r.grade?.continuous ?? null} />
                     </td>
@@ -106,7 +123,7 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
                       <GradeRuler value={r.outcome.final} passMark={rules.passMark} scaleMin={rules.scaleMin} scaleMax={rules.scaleMax} />
                     </td>
                     <td>
-                      <ResultPill result={r.outcome.result} />
+                      <ResultPill result={r.outcome.result} excludedForAbsence={r.excludedForAbsence} />
                     </td>
                   </tr>
                 ))}

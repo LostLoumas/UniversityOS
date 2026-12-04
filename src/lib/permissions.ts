@@ -30,6 +30,16 @@ export const PERMISSIONS = {
     hint: "Alterar presenças já submetidas, com motivo, e aceitar ou recusar pedidos de justificação de faltas.",
   },
   "estudantes.registar": { group: "Secretaria", label: "Registar estudantes", hint: "Registo, importação e códigos de acesso de estudantes." },
+  "documentos.emitir": {
+    group: "Secretaria",
+    label: "Tratar pedidos de documentos",
+    hint: "Preparar, emitir, recusar e entregar declarações e certificados.",
+  },
+  "horarios.gerir": {
+    group: "Secretaria",
+    label: "Gerir horários e calendário de provas",
+    hint: "Aulas semanais das turmas e datas de frequências e exames.",
+  },
   "propinas.editar": { group: "Tesouraria", label: "Definir planos de propinas", hint: "Valores de matrícula e propina por curso." },
   "pagamentos.registar": {
     group: "Tesouraria",
@@ -90,6 +100,8 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "propinas.editar",
     "presencas.consultar",
     "presencas.gerir",
+    "documentos.emitir",
+    "horarios.gerir",
   ],
   // Reversing payments and cancelling charges are granted individually (e.g. to
   // the head of the Tesouraria): role defaults can only be added to, never
@@ -108,6 +120,8 @@ export const SCOPABLE: readonly Permission[] = [
   "presencas.consultar",
   "presencas.gerir",
   "estudantes.registar",
+  "documentos.emitir",
+  "horarios.gerir",
   "propinas.editar",
   "pagamentos.registar",
   "pagamentos.anular",
@@ -155,6 +169,8 @@ export const ACADEMIC_AREA_PERMISSIONS: readonly Permission[] = [
   "presencas.gerir",
   "regulamento.editar",
   "estudantes.registar",
+  "documentos.emitir",
+  "horarios.gerir",
   "propinas.editar",
 ];
 export const ADMIN_AREA_PERMISSIONS: readonly Permission[] = [
@@ -185,6 +201,8 @@ export function academicHomeFor(subject: PermissionSubject): string | null {
   if (canAny(subject, ["pautas.validar", "pautas.publicar"])) return "/academico";
   if (can(subject, "estudantes.registar")) return "/academico/estudantes";
   if (canAny(subject, ["presencas.consultar", "presencas.gerir"])) return "/academico/presencas";
+  if (can(subject, "documentos.emitir")) return "/academico/documentos";
+  if (can(subject, "horarios.gerir")) return "/academico/horarios";
   if (can(subject, "propinas.editar")) return "/academico/propinas";
   if (can(subject, "regulamento.editar")) return "/academico/regulamento";
   return null;

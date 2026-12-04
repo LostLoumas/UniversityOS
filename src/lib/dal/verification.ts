@@ -1,15 +1,15 @@
 import "server-only";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb, schema as s } from "@/db";
 import { tenantSlug } from "@/lib/config";
 import { maskHolderName, normalizeVerificationCode } from "@/lib/finance";
 import { LIMITS, minutesBlocked, recordFailure, throttleKey } from "./throttle";
 
 /**
- * The public receipt check behind /verificar: anyone holding a receipt (an
- * employer, a scholarship office, a parent) can confirm it is genuine and
- * still valid. It shows what the paper shows, minus personal details: no
- * student number, BI, course or full name.
+ * The public check behind /verificar: anyone holding a receipt or an issued
+ * document (an employer, a scholarship office, a parent) can confirm it is
+ * genuine and, for a receipt, still valid. It shows what the paper shows,
+ * minus personal details: no student number, BI, course or full name.
  */
 
 export type VerifiedReceipt = {
@@ -25,11 +25,21 @@ export type VerifiedReceipt = {
   reversedAt: Date | null;
 };
 
+export type VerifiedDocument = {
+  institution: string;
+  nif: string | null;
+  title: string;
+  issuedAt: Date;
+  /** First name and initials. */
+  holder: string;
+};
+
 export type ReceiptCheck =
   | { result: "invalid" }
   | { result: "blocked"; minutes: number }
   | { result: "unknown" }
-  | { result: "found"; receipt: VerifiedReceipt };
+  | { result: "found"; receipt: VerifiedReceipt }
+  | { result: "document"; document: VerifiedDocument };
 
 /**
  * Look a code up. A code that is well formed but unknown counts against the
@@ -37,7 +47,7 @@ export type ReceiptCheck =
  * refused, known codes included. A malformed code is a typing mistake and
  * costs nothing.
  */
-export async function checkReceipt(input: string, ip: string | null, now = new Date()): Promise<ReceiptCheck> {
+export async function checkVerificationCode(input: string, ip: string | null, now = new Date()): Promise<ReceiptCheck> {
   const code = normalizeVerificationCode(input);
   if (!code) return { result: "invalid" };
 
@@ -67,6 +77,31 @@ export async function checkReceipt(input: string, ip: string | null, now = new D
     .limit(1);
 
   if (!row) {
+    // Not a receipt: perhaps an issued declaration or certificate.
+    const [doc] = await db
+      .select({
+        institution: s.institutions.name,
+        nif: s.institutions.nif,
+        title: s.academicDocuments.title,
+        issuedAt: s.academicDocuments.issuedAt,
+        fullName: s.users.fullName,
+      })
+      .from(s.academicDocuments)
+      .innerJoin(s.institutions, eq(s.institutions.id, s.academicDocuments.tenantId))
+      .innerJoin(s.students, eq(s.students.id, s.academicDocuments.studentId))
+      .innerJoin(s.users, eq(s.users.id, s.students.userId))
+      .where(
+        and(
+          eq(s.academicDocuments.verificationCode, code),
+          eq(s.institutions.slug, tenantSlug()),
+          inArray(s.academicDocuments.status, ["disponivel", "levantado"]),
+        ),
+      )
+      .limit(1);
+    if (doc?.issuedAt) {
+      const { fullName, issuedAt, ...rest } = doc;
+      return { result: "document", document: { ...rest, issuedAt, holder: maskHolderName(fullName) } };
+    }
     await recordFailure(keys, now);
     return { result: "unknown" };
   }

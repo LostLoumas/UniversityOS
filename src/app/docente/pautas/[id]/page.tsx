@@ -28,9 +28,13 @@ export default async function LecturerSheetPage({ params }: PageProps<"/docente/
     continuous: r.grade?.continuous ?? null,
     exam: r.grade?.exam ?? null,
     examAbsent: r.grade?.examAbsent ?? false,
+    excludedForAbsence: r.excludedForAbsence,
+    attendanceRate: r.attendanceRate,
   }));
+  const excludedCount = roster.filter((r) => r.excludedForAbsence).length;
   // Remount the form whenever saved data changes on the server.
-  const version = roster.map((r) => `${r.grade?.continuous}:${r.grade?.exam}:${r.grade?.examAbsent}`).join("|") + sheet.status;
+  const version =
+    roster.map((r) => `${r.grade?.continuous}:${r.grade?.exam}:${r.grade?.examAbsent}:${r.excludedForAbsence}`).join("|") + sheet.status;
 
   return (
     <>
@@ -53,6 +57,13 @@ export default async function LecturerSheetPage({ params }: PageProps<"/docente/
       {!editable && (
         <p className="mb-4 text-[14px] text-ink-2">
           Esta pauta já foi submetida. Para corrigir uma nota, peça à área académica que a devolva.
+        </p>
+      )}
+      {editable && excludedCount > 0 && (
+        <p className="mb-4 rounded-[14px] border border-warn/20 bg-warn-soft px-4 py-3 text-[14px] text-ink">
+          {excludedCount === 1 ? "1 estudante está" : `${excludedCount} estudantes estão`} abaixo do mínimo de presenças e{" "}
+          {excludedCount === 1 ? "fica excluído" : "ficam excluídos"} do exame. Se a Secretaria aceitar justificações de faltas, a
+          exclusão é revista automaticamente.
         </p>
       )}
       <Card className="overflow-hidden">

@@ -517,13 +517,19 @@ export async function generateOfferings(viewer: Viewer, classGroupId: string) {
   }
   if (todo.length === 0) return 0;
 
-  await db.transaction(async (tx) => {
+  // Two clicks at once: the unique index lets only one create each disciplina;
+  // the other skips it and reports what it really opened.
+  return db.transaction(async (tx) => {
+    let opened = 0;
     for (const d of todo) {
       const semester = semesters.find((x) => x.number === d.semesterNumber)!;
       const [offering] = await tx
         .insert(s.offerings)
         .values({ tenantId: viewer.tenantId, disciplineId: d.id, semesterId: semester.id, classGroupId: group.id })
+        .onConflictDoNothing()
         .returning();
+      if (!offering) continue;
+      opened++;
       if (students.length) {
         await tx
           .insert(s.offeringEnrollments)
@@ -533,16 +539,18 @@ export async function generateOfferings(viewer: Viewer, classGroupId: string) {
       const scheme = await resolveScheme(tx as unknown as DB, viewer.tenantId, offering.id);
       await tx.insert(s.gradeSheets).values({ tenantId: viewer.tenantId, offeringId: offering.id, gradingSchemeId: scheme.id });
     }
-    await log(
-      viewer,
-      "estrutura.turma",
-      `Abriu ${todo.length} disciplinas na turma ${group.code} (${year.label})`,
-      "turma",
-      group.id,
-      tx,
-    );
+    if (opened) {
+      await log(
+        viewer,
+        "estrutura.turma",
+        `Abriu ${opened} ${opened === 1 ? "disciplina" : "disciplinas"} na turma ${group.code} (${year.label})`,
+        "turma",
+        group.id,
+        tx,
+      );
+    }
+    return opened;
   });
-  return todo.length;
 }
 
 export async function assignLecturer(viewer: Viewer, offeringId: string, lecturerId: string | null) {

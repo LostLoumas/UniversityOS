@@ -118,7 +118,7 @@ test("the Tesouraria records a payment, the receipt checks out publicly, the stu
   const verifier = await anonymous(browser);
   await verifier.goto("/verificar");
   await verifier.getByLabel("Código de verificação").fill(code.toLowerCase().replace(/-/g, " "));
-  await verifier.getByRole("button", { name: "Verificar recibo" }).click();
+  await verifier.getByRole("button", { name: "Verificar", exact: true }).click();
   await expect(verifier.getByRole("heading", { name: "Recibo válido" })).toBeVisible();
   await expect(verifier.getByText(receiptNumber)).toBeVisible();
   await expect(verifier.getByText("Edvânia M. S.")).toBeVisible();

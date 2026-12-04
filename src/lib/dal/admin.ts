@@ -825,7 +825,11 @@ export async function listActivity(
             ? `/tesouraria/recibos/${id}`
             : type === "aula"
               ? `/academico/presencas/aulas/${id}`
-              : null;
+              : type === "documento"
+                ? `/academico/documentos/${id}`
+                : type === "horario"
+                  ? `/academico/horarios?turma=${id}`
+                  : null;
 
   const entries: ActivityEntry[] = [
     ...general.map((g) => ({

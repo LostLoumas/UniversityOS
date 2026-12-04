@@ -1,17 +1,17 @@
 import { VerifyForm } from "./verify-form";
 
-export const metadata = { title: "Verificar recibo" };
+export const metadata = { title: "Verificar recibo ou documento" };
 
 export default function VerifyPage() {
   return (
     <>
-      <p className="eyebrow mb-3">Propinas, matrículas e multas</p>
+      <p className="eyebrow mb-3">Recibos, declarações e certificados</p>
       <h1 className="font-display text-[36px] leading-[1.05] font-normal tracking-[-0.02em] sm:text-[44px]">
-        Confirme que um recibo é <span className="italic text-rio">autêntico</span> e continua válido.
+        Confirme que um recibo ou documento é <span className="italic text-rio">autêntico</span>.
       </h1>
       <p className="mt-4 text-[15px] leading-relaxed text-ink-2">
-        Cada recibo emitido pela Tesouraria tem um código de verificação único. Escreva-o aqui para ver o que a universidade tem registado e
-        compare com o papel.
+        Cada recibo da Tesouraria e cada declaração ou certificado da Secretaria tem um código de verificação único. Escreva-o aqui para ver o
+        que a universidade tem registado e compare com o papel.
       </p>
       <div className="card mt-8 p-5 sm:p-6">
         <VerifyForm autoFocus />

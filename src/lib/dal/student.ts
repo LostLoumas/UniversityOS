@@ -1,7 +1,7 @@
 import "server-only";
 import { cache } from "react";
 import { and, asc, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
-import { getDb, schema } from "@/db";
+import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { DEFAULT_RULES, isPassing, type GradeResult } from "@/lib/grading";
 import { daysUntil, todayInLuanda } from "@/lib/locale";
@@ -114,6 +114,7 @@ export type PublishedGrade = {
   continuous: number | null;
   exam: number | null;
   examAbsent: boolean;
+  excludedForAbsence: boolean;
   final: number | null;
   result: GradeResult;
   publishedAt: Date | null;
@@ -125,7 +126,11 @@ export type PublishedGrade = {
  */
 export const getPublishedGrades = cache(async (viewer: Viewer): Promise<PublishedGrade[]> => {
   const { studentId } = await getStudentProfile(viewer);
-  const db = await getDb();
+  return publishedGradesOf(await getDb(), viewer.tenantId, studentId);
+});
+
+/** The same, for any student: staff screens and issued documents. Callers check access. */
+export async function publishedGradesOf(db: DB, tenantId: string, studentId: string): Promise<PublishedGrade[]> {
   const rows = await db
     .select({
       offeringId: s.offerings.id,
@@ -142,6 +147,7 @@ export const getPublishedGrades = cache(async (viewer: Viewer): Promise<Publishe
       continuous: s.grades.continuous,
       exam: s.grades.exam,
       examAbsent: s.grades.examAbsent,
+      excludedForAbsence: s.grades.excludedForAbsence,
       final: s.grades.final,
       result: s.grades.result,
       publishedAt: s.gradeSheets.publishedAt,
@@ -152,7 +158,7 @@ export const getPublishedGrades = cache(async (viewer: Viewer): Promise<Publishe
     .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
     .innerJoin(s.semesters, eq(s.semesters.id, s.offerings.semesterId))
     .innerJoin(s.academicYears, eq(s.academicYears.id, s.semesters.academicYearId))
-    .where(and(eq(s.grades.tenantId, viewer.tenantId), eq(s.grades.studentId, studentId), PUBLISHED))
+    .where(and(eq(s.grades.tenantId, tenantId), eq(s.grades.studentId, studentId), PUBLISHED))
     .orderBy(desc(s.academicYears.startsOn), desc(s.semesters.number), asc(s.disciplines.name));
 
   const rank = { normal: 0, especial: 1, recurso: 2 } as const;
@@ -162,7 +168,7 @@ export const getPublishedGrades = cache(async (viewer: Viewer): Promise<Publishe
     if (!prev || rank[r.epoch] > rank[prev.epoch]) byOffering.set(r.offeringId, r);
   }
   return [...byOffering.values()];
-});
+}
 
 export async function getAcademicProgress(viewer: Viewer) {
   const profile = await getStudentProfile(viewer);
@@ -299,6 +305,7 @@ export async function getPublishedPauta(viewer: Viewer, sheetId: string) {
       continuous: s.grades.continuous,
       exam: s.grades.exam,
       examAbsent: s.grades.examAbsent,
+      excludedForAbsence: s.grades.excludedForAbsence,
       final: s.grades.final,
       result: s.grades.result,
     })
@@ -332,6 +339,7 @@ export async function getUpcomingExams(viewer: Viewer, limit = 5) {
   return db
     .select({
       id: s.examSessions.id,
+      kind: s.examSessions.kind,
       startsAt: s.examSessions.startsAt,
       room: s.examSessions.room,
       epoch: s.examSessions.epoch,
@@ -505,35 +513,4 @@ export async function markNotificationsRead(viewer: Viewer, ids?: string[]) {
         ids?.length ? inArray(s.notifications.id, ids) : undefined,
       ),
     );
-}
-
-export async function getDocuments(viewer: Viewer) {
-  const { studentId } = await getStudentProfile(viewer);
-  const db = await getDb();
-  return db
-    .select()
-    .from(s.academicDocuments)
-    .where(and(eq(s.academicDocuments.tenantId, viewer.tenantId), eq(s.academicDocuments.studentId, studentId)))
-    .orderBy(desc(s.academicDocuments.requestedAt));
-}
-
-export async function requestDocument(
-  viewer: Viewer,
-  kind: (typeof s.academicDocuments.$inferInsert)["kind"],
-) {
-  const { studentId } = await getStudentProfile(viewer);
-  const titles = {
-    declaracao_matricula: "Declaração de matrícula",
-    declaracao_frequencia: "Declaração de frequência",
-    certificado_notas: "Certificado de notas",
-    historico: "Histórico académico",
-  } as const;
-  const db = await getDb();
-  await db.insert(s.academicDocuments).values({
-    tenantId: viewer.tenantId,
-    studentId,
-    kind,
-    title: titles[kind],
-    status: "solicitado",
-  });
 }

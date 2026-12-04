@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeOutcome, DEFAULT_RULES, roundGrade, validateRules } from "./grading";
+import { computeOutcome, DEFAULT_RULES, resultLabel, roundGrade, validateRules } from "./grading";
 
 describe("computeOutcome with default rules (50/50, half-up, pass at 10)", () => {
   it.each([
@@ -42,6 +42,14 @@ describe("configurable regulations", () => {
 
   it("excludes students below the admission threshold", () => {
     expect(computeOutcome({ continuous: 6, exam: null }, rules).result).toBe("excluido");
+  });
+
+  it("excludes students below the attendance minimum, whatever their grades", () => {
+    expect(computeOutcome({ continuous: 18, exam: 17, excludedForAbsence: true }, rules)).toEqual({ final: 18, result: "excluido" });
+    // No grade needed: the exclusion is not pending.
+    expect(computeOutcome({ continuous: null, exam: null, excludedForAbsence: true }, rules)).toEqual({ final: null, result: "excluido" });
+    expect(resultLabel("excluido", true)).toBe("Excluído por faltas");
+    expect(resultLabel("excluido")).toBe("Excluído");
   });
 
   it("fails when the exam is below its minimum, even with a passing average", () => {

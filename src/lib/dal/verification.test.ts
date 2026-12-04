@@ -4,7 +4,7 @@ import { getDb, schema } from "@/db";
 import { DEMO_ACCOUNTS } from "@/db/seed";
 import { formatVerificationCode } from "@/lib/finance";
 import { LIMITS } from "./throttle";
-import { checkReceipt } from "./verification";
+import { checkVerificationCode } from "./verification";
 
 /** The public receipt check at /verificar, against the seeded demo university. */
 
@@ -38,7 +38,7 @@ describe("receipt verification", () => {
     const { payment, invoice } = await demoPayment();
     const printed = formatVerificationCode(payment.verificationCode);
     for (const typed of [printed, printed.toLowerCase(), ` ${printed.replace(/-/g, " ")} `, payment.verificationCode]) {
-      const check = await checkReceipt(typed, ip, NOW);
+      const check = await checkVerificationCode(typed, ip, NOW);
       expect(check.result).toBe("found");
       if (check.result !== "found") continue;
       expect(check.receipt).toMatchObject({
@@ -55,7 +55,7 @@ describe("receipt verification", () => {
 
   it("shows nothing personal beyond a first name and initials", async () => {
     const { payment } = await demoPayment();
-    const check = await checkReceipt(payment.verificationCode, ip, NOW);
+    const check = await checkVerificationCode(payment.verificationCode, ip, NOW);
     if (check.result !== "found") throw new Error(check.result);
     expect(Object.keys(check.receipt).sort()).toEqual(
       ["amountCents", "description", "holder", "institution", "nif", "paidAt", "receiptNumber", "reversedAt", "valid"].sort(),
@@ -73,7 +73,7 @@ describe("receipt verification", () => {
       .set({ status: "anulada", reversedAt, reversedBy: someone.id, reversalReason: "Teste" })
       .where(eq(schema.payments.id, payment.id));
     try {
-      const check = await checkReceipt(payment.verificationCode, ip, NOW);
+      const check = await checkVerificationCode(payment.verificationCode, ip, NOW);
       if (check.result !== "found") throw new Error(check.result);
       expect(check.receipt.valid).toBe(false);
       expect(check.receipt.reversedAt?.getTime()).toBe(reversedAt.getTime());
@@ -88,9 +88,9 @@ describe("receipt verification", () => {
   });
 
   it("tells a malformed code from an unknown one, and charges only the unknown", async () => {
-    expect((await checkReceipt("ABC", ip, NOW)).result).toBe("invalid");
-    expect((await checkReceipt("ZZZZ-ZZZZ-ZZZZ-ZZZZ", ip, NOW)).result).toBe("invalid");
-    expect((await checkReceipt("0000-0000-0000-0000", ip, NOW)).result).toBe("unknown");
+    expect((await checkVerificationCode("ABC", ip, NOW)).result).toBe("invalid");
+    expect((await checkVerificationCode("ZZZZ-ZZZZ-ZZZZ-ZZZZ", ip, NOW)).result).toBe("invalid");
+    expect((await checkVerificationCode("0000-0000-0000-0000", ip, NOW)).result).toBe("unknown");
     const db = await getDb();
     expect(await db.select().from(schema.authAttempts)).toHaveLength(1);
   });
@@ -99,20 +99,20 @@ describe("receipt verification", () => {
     const { payment } = await demoPayment();
     for (let i = 0; i < LIMITS.verifyIp; i++) {
       const unknown = `${String(i).padStart(4, "0")}-0000-0000-0000`;
-      expect((await checkReceipt(unknown, ip, NOW)).result).toBe("unknown");
+      expect((await checkVerificationCode(unknown, ip, NOW)).result).toBe("unknown");
     }
-    const blocked = await checkReceipt(payment.verificationCode, ip, NOW);
+    const blocked = await checkVerificationCode(payment.verificationCode, ip, NOW);
     expect(blocked).toEqual({ result: "blocked", minutes: 15 });
-    for (let i = 0; i < 50; i++) expect((await checkReceipt("ABCD", ip, NOW)).result).toBe("invalid");
+    for (let i = 0; i < 50; i++) expect((await checkVerificationCode("ABCD", ip, NOW)).result).toBe("invalid");
 
-    expect((await checkReceipt(payment.verificationCode, "203.0.113.9", NOW)).result).toBe("found");
+    expect((await checkVerificationCode(payment.verificationCode, "203.0.113.9", NOW)).result).toBe("found");
     // The window passes.
     const later = new Date(NOW.getTime() + 16 * 60_000);
-    expect((await checkReceipt(payment.verificationCode, ip, later)).result).toBe("found");
+    expect((await checkVerificationCode(payment.verificationCode, ip, later)).result).toBe("found");
   });
 
   it("does not count valid lookups", async () => {
     const { payment } = await demoPayment();
-    for (let i = 0; i < LIMITS.verifyIp + 5; i++) expect((await checkReceipt(payment.verificationCode, ip, NOW)).result).toBe("found");
+    for (let i = 0; i < LIMITS.verifyIp + 5; i++) expect((await checkVerificationCode(payment.verificationCode, ip, NOW)).result).toBe("found");
   });
 });

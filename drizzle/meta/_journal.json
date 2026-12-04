@@ -57,6 +57,34 @@
       "when": 1796349703876,
       "tag": "0007_attendance_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796355382048,
+      "tag": "0008_unique_offerings",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796355650570,
+      "tag": "0009_grades_excluded_for_absence",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796355959612,
+      "tag": "0010_document_processing",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796356544499,
+      "tag": "0011_exam_session_kind",
+      "breakpoints": true
     }
   ]
 }

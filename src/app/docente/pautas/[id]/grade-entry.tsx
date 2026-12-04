@@ -6,6 +6,7 @@ import { saveGradesAction, submitSheetAction, type ActionResult } from "@/app/ac
 import { computeOutcome, isValidGrade, type GradingRules } from "@/lib/grading";
 import { GradeRuler } from "@/components/grade-ruler";
 import { ResultPill, formatGrade } from "@/components/ui";
+import { formatRate } from "@/lib/attendance";
 
 export type RosterRow = {
   studentId: string;
@@ -14,6 +15,9 @@ export type RosterRow = {
   continuous: number | null;
   exam: number | null;
   examAbsent: boolean;
+  /** Below the attendance minimum: no exam. */
+  excludedForAbsence: boolean;
+  attendanceRate: number | null;
 };
 
 type Draft = { continuous: string; exam: string; examAbsent: boolean };
@@ -74,7 +78,7 @@ export function GradeEntry({
           invalid,
           changed,
           correction,
-          outcome: computeOutcome({ continuous, exam, examAbsent: d.examAbsent }, rules),
+          outcome: computeOutcome({ continuous, exam, examAbsent: d.examAbsent, excludedForAbsence: r.excludedForAbsence }, rules),
           entry: { studentId: r.studentId, continuous, exam, examAbsent: d.examAbsent },
         };
       }),
@@ -122,7 +126,14 @@ export function GradeEntry({
             {rows.map((r) => (
               <tr key={r.studentId} className={r.changed ? "bg-warn-soft/40" : undefined}>
                 <td className="font-mono text-[13px]">{r.number}</td>
-                <td className="text-[14px] whitespace-nowrap">{r.name}</td>
+                <td className="text-[14px] whitespace-nowrap">
+                  {r.name}
+                  {r.excludedForAbsence && (
+                    <span className="block text-[12px] text-fail">
+                      Excluído do exame por faltas{r.attendanceRate !== null && <> · {formatRate(r.attendanceRate)} de presenças</>}
+                    </span>
+                  )}
+                </td>
                 <td className="text-right">
                   <GradeInput
                     label={`Avaliação de ${r.name}`}
@@ -136,7 +147,7 @@ export function GradeEntry({
                   <GradeInput
                     label={`Exame de ${r.name}`}
                     value={r.draft.examAbsent ? "" : r.draft.exam}
-                    disabled={!editable || r.draft.examAbsent}
+                    disabled={!editable || r.draft.examAbsent || r.excludedForAbsence}
                     onChange={(v) => set(r.studentId, { exam: v })}
                     error={!r.draft.examAbsent && (parse(r.draft.exam) === "invalid" || (typeof parse(r.draft.exam) === "number" && !isValidGrade(parse(r.draft.exam) as number, rules)))}
                   />
@@ -146,7 +157,7 @@ export function GradeEntry({
                     type="checkbox"
                     className="size-4 accent-[var(--color-rio)]"
                     checked={r.draft.examAbsent}
-                    disabled={!editable}
+                    disabled={!editable || r.excludedForAbsence}
                     aria-label={`${r.name} faltou ao exame`}
                     onChange={(e) => set(r.studentId, { examAbsent: e.target.checked })}
                   />
@@ -158,7 +169,7 @@ export function GradeEntry({
                   <GradeRuler value={r.outcome.final} passMark={rules.passMark} scaleMin={rules.scaleMin} scaleMax={rules.scaleMax} />
                 </td>
                 <td>
-                  <ResultPill result={r.outcome.result} />
+                  <ResultPill result={r.outcome.result} excludedForAbsence={r.excludedForAbsence} />
                 </td>
               </tr>
             ))}

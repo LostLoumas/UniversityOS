@@ -28,7 +28,7 @@ export function VerifyForm({ defaultCode = "", autoFocus = false }: { defaultCod
           required
         />
         <button className="btn btn-primary" disabled={pending}>
-          {pending ? "A verificar…" : "Verificar recibo"}
+          {pending ? "A verificar…" : "Verificar"}
         </button>
       </div>
       {state.error ? (
@@ -37,7 +37,7 @@ export function VerifyForm({ defaultCode = "", autoFocus = false }: { defaultCod
         </p>
       ) : (
         <p id="code-hint" className="text-[12px] text-ink-3">
-          Está no canto inferior direito do recibo, por baixo de «Código de verificação».
+          Está no canto inferior direito do recibo ou do documento, por baixo de «Código de verificação».
         </p>
       )}
     </form>

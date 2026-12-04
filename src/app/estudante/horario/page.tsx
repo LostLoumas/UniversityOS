@@ -1,6 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { getStudentProfile, getTimetable, getUpcomingExams } from "@/lib/dal/student";
 import { Card, CardHeader, EmptyState, PageHeader, Pill } from "@/components/ui";
+import { EXAM_KIND_LABEL } from "@/lib/timetable";
 import { dateParts, EPOCH_LABEL, formatLongDate, formatTime, weekdayInLuanda, WEEKDAYS } from "@/lib/locale";
 
 export const metadata = { title: "Horário" };
@@ -82,7 +83,8 @@ export default async function HorarioPage() {
                         {formatLongDate(e.startsAt)} · {formatTime(e.startsAt)} · {e.durationMinutes} min
                       </p>
                       <p className="text-[12px] text-ink-3">
-                        {e.room} · {EPOCH_LABEL[e.epoch]}
+                        {EXAM_KIND_LABEL[e.kind]} · {EPOCH_LABEL[e.epoch]}
+                        {e.room && ` · ${e.room}`}
                       </p>
                     </div>
                   </li>

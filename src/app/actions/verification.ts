@@ -11,7 +11,7 @@ export async function verifyCodeAction(_: VerifyState, form: FormData): Promise<
   const code = normalizeVerificationCode(typed);
   if (!code) {
     return {
-      error: "O código tem 16 letras e números, em quatro grupos de quatro, como 3F9A-0C1B-77DE-42B1. Confira o fundo do recibo.",
+      error: "O código tem 16 letras e números, em quatro grupos de quatro, como 3F9A-0C1B-77DE-42B1. Confira o fundo do recibo ou do documento.",
       code: typed,
     };
   }

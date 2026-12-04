@@ -4,14 +4,14 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { connection } from "next/server";
 import { ArrowLeft, Clock, SearchX, ShieldCheck, ShieldX } from "lucide-react";
-import { checkReceipt, type VerifiedReceipt } from "@/lib/dal/verification";
+import { checkVerificationCode, type VerifiedDocument, type VerifiedReceipt } from "@/lib/dal/verification";
 import { formatVerificationCode, normalizeVerificationCode } from "@/lib/finance";
 import { formatDate, formatDateTime, formatKz } from "@/lib/locale";
 import { clientIp } from "@/lib/request";
 import { VerifyForm } from "../verify-form";
 
 export const metadata: Metadata = {
-  title: "Verificar recibo",
+  title: "Verificar recibo ou documento",
   // The code is in the address: keep it out of search engines and other sites' logs.
   robots: { index: false, follow: false },
   referrer: "no-referrer",
@@ -21,7 +21,7 @@ export default function VerifyResultPage({ params }: PageProps<"/verificar/[code
   return (
     <>
       <Link href="/verificar" className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-2 hover:text-ink">
-        <ArrowLeft className="size-4" /> Verificar outro recibo
+        <ArrowLeft className="size-4" /> Verificar outro código
       </Link>
       <div className="mt-5">
         <Suspense fallback={<div className="card h-80 motion-safe:animate-pulse" aria-label="A verificar…" />}>
@@ -36,11 +36,13 @@ async function Result({ params }: { params: Promise<{ code: string }> }) {
   // Per request, never prerendered: the answer depends on now (the rate limit) and on what was reversed since.
   await connection();
   const { code } = await params;
-  const check = await checkReceipt(code, await clientIp());
+  const check = await checkVerificationCode(code, await clientIp());
 
   switch (check.result) {
     case "found":
       return <Found receipt={check.receipt} code={formatVerificationCode(normalizeVerificationCode(code)!)} />;
+    case "document":
+      return <FoundDocument document={check.document} code={formatVerificationCode(normalizeVerificationCode(code)!)} />;
     case "blocked":
       return (
         <Verdict tone="warn" icon={<Clock className="size-6" />} title="Demasiadas consultas">
@@ -50,9 +52,10 @@ async function Result({ params }: { params: Promise<{ code: string }> }) {
       );
     case "unknown":
       return (
-        <Verdict tone="fail" icon={<SearchX className="size-6" />} title="Nenhum recibo com este código" retry={code}>
-          Confira o código carácter a carácter (só tem algarismos e as letras A a F). Se estiver certo, o recibo não foi emitido por esta
-          universidade e não deve ser aceite. Em caso de dúvida, contacte a Tesouraria.
+        <Verdict tone="fail" icon={<SearchX className="size-6" />} title="Nenhum recibo ou documento com este código" retry={code}>
+          Confira o código carácter a carácter (só tem algarismos e as letras A a F). Se estiver certo, o papel não foi emitido por esta
+          universidade e não deve ser aceite. Em caso de dúvida, contacte a Tesouraria (recibos) ou a Secretaria (declarações e
+          certificados).
         </Verdict>
       );
     case "invalid":
@@ -139,6 +142,29 @@ function Found({ receipt: r, code }: { receipt: VerifiedReceipt; code: string })
         <span className="text-[14px] font-semibold text-ink-2">Valor pago</span>
         <span className={`font-display text-[30px] tabular ${r.valid ? "" : "text-ink-3 line-through"}`}>{formatKz(r.amountCents)}</span>
       </div>
+    </section>
+  );
+}
+
+function FoundDocument({ document: d, code }: { document: VerifiedDocument; code: string }) {
+  return (
+    <section className="card rise overflow-hidden">
+      <div className={`flex items-start gap-3 px-5 py-5 sm:px-6 ${TONE.pass}`}>
+        <ShieldCheck className="mt-0.5 size-6 shrink-0" />
+        <div>
+          <h1 className="font-display text-[26px] leading-tight font-medium">Documento autêntico</h1>
+          <p className="mt-1.5 text-[14px] leading-relaxed text-ink-2">
+            Emitido pela Secretaria Académica. Compare cada linha com o papel: se alguma for diferente, o documento foi alterado.
+          </p>
+        </div>
+      </div>
+      <dl className="grid grid-cols-1 gap-x-6 gap-y-4 px-5 py-6 text-[14px] sm:grid-cols-2 sm:px-6">
+        <Fact label="Emitido por" value={d.institution} note={d.nif ? `NIF ${d.nif}` : undefined} />
+        <Fact label="Documento" value={d.title} />
+        <Fact label="Data de emissão" value={formatDate(d.issuedAt)} />
+        <Fact label="Titular" value={d.holder} note="Nome próprio e iniciais" />
+        <Fact label="Código de verificação" value={<span className="font-mono tracking-wider">{code}</span>} />
+      </dl>
     </section>
   );
 }

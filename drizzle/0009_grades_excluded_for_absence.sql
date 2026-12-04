@@ -1,0 +1,1 @@
+ALTER TABLE "grades" ADD COLUMN "excluded_for_absence" boolean DEFAULT false NOT NULL;

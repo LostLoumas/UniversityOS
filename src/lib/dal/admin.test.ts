@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { can } from "@/lib/permissions";
@@ -224,6 +224,13 @@ describe("academic structure", () => {
     const group = await createClassGroup(admin, { courseId: course.id, academicYearId: year.id, yearOfStudy: 1, code: "soc1-m1", regime: "regular", shift: "manha" });
     expect(await generateOfferings(admin, group.id)).toBe(2);
     expect(await generateOfferings(admin, group.id)).toBe(0); // idempotent
+    // A double click: two requests at once open each disciplina once (audit D5).
+    const twin = await createClassGroup(admin, { courseId: course.id, academicYearId: year.id, yearOfStudy: 1, code: "soc1-n1", regime: "pos_laboral", shift: "noite" });
+    const both = await Promise.all([generateOfferings(admin, twin.id), generateOfferings(admin, twin.id)]);
+    expect(both[0] + both[1]).toBe(2);
+    const twinOfferings = await db.select().from(schema.offerings).where(eq(schema.offerings.classGroupId, twin.id));
+    expect(twinOfferings).toHaveLength(2);
+    expect(await db.select().from(schema.gradeSheets).where(inArray(schema.gradeSheets.offeringId, twinOfferings.map((o) => o.id)))).toHaveLength(2);
 
     const detail = await getClassGroup(admin, group.id);
     expect(detail?.offerings.every((o) => o.sheetStatus === "rascunho")).toBe(true);
