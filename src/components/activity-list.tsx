@@ -8,6 +8,7 @@ const DOT: Record<ActivityEntry["group"], string> = {
   estudantes: "bg-pass",
   pautas: "bg-warn",
   estrutura: "bg-ink",
+  tesouraria: "border-2 border-warn bg-surface",
   definicoes: "bg-fail",
 };
 

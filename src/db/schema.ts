@@ -670,12 +670,15 @@ export const payments = pgTable(
     reversedAt: timestamp("reversed_at", { withTimezone: true }),
     reversedBy: uuid("reversed_by").references(() => users.id),
     reversalReason: text("reversal_reason"),
+    /** Random key sent with the payment form: submitting it twice records one payment. */
+    requestKey: text("request_key"),
   },
   (t) => [
     index("payments_tenant_student_idx").on(t.tenantId, t.studentId),
     index("payments_invoice_idx").on(t.invoiceId),
     uniqueIndex("payments_tenant_receipt_uq").on(t.tenantId, t.receiptNumber),
     uniqueIndex("payments_verification_uq").on(t.verificationCode),
+    uniqueIndex("payments_request_key_uq").on(t.tenantId, t.requestKey),
     /** The same bank transfer or Multicaixa transaction can't be entered twice (a reversed one can be re-entered). */
     uniqueIndex("payments_transaction_uq")
       .on(t.tenantId, t.method, t.transactionRef)

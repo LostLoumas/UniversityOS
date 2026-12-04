@@ -23,7 +23,7 @@ Everything is in Portuguese (Angola): amounts in Kwanza (Kz), dates as DD/MM/YYY
 | Activity log | Administrador | Sign-ins, failed attempts (the first of a burst and the lock), account and permission changes, registrations, structure and settings changes, every pauta step | `/admin/actividade` |
 | Payment reminders and late fees | Automatic | Notice N days before each due date; one late fee per late propina, from a start date | Student portal, `/api/tarefas/propinas` |
 
-Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → production guards and sign-in throttling → payments ledger → Tesouraria permissions.
+Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → production guards and sign-in throttling → payments ledger → Tesouraria permissions → Tesouraria operations.
 
 The full technical audit, with what is still missing and the plan for the Tesouraria, is in [docs/audit/phase-0-technical-audit.md](docs/audit/phase-0-technical-audit.md).
 
@@ -97,7 +97,7 @@ Sign-in throttling counts failures per email and per client address. The address
 
 ## Scripts and tests
 
-- `npm test`: 98 tests in 12 files, against an in-memory database seeded with the demo university:
+- `npm test`: 115 tests in 13 files, against an in-memory database seeded with the demo university:
   - grading engine and its examples;
   - registration rules and CSV parsing;
   - the grade workflow, including notifications;
@@ -108,6 +108,7 @@ Sign-in throttling counts failures per email and per client address. The address
   - sign-in and activation through the real server actions: identical errors, account and address locks, suspended accounts;
   - the production configuration check;
   - the Tesouraria permissions: role defaults, individual grants, scope;
+  - Tesouraria operations: recording, reversing and cancelling with their refusals, double submits, two cashiers on one balance, scope, the student account, debtors and the daily closing;
   - the payments ledger: invoice status from payments, reversals, receipt numbering under concurrency, the database's refusals, and late fees on partly paid propinas.
 - `npm run typecheck`, `npm run lint`, `npm run build`
 - CI (`.github/workflows/ci.yml`) runs lint, type check, tests, a check that every schema change has a migration, and the build on every pull request and on `main`.
@@ -234,6 +235,12 @@ Groundwork for the Tesouraria (`src/lib/finance.ts`, `src/lib/dal/ledger.ts`, mi
 - **Receipt numbers** (`RC-2026/00001`) come from `receipt_counters`, one sequence per university and calendar year in Luanda time, taken inside the payment's transaction, so numbers never repeat and a failed payment leaves no gap.
 - **Verification codes.** Every payment gets a random 16-character code (printed as `3F9A-0C1B-77DE-42B1`), for the public receipt check to come.
 - **Duplicates refused by the database.** Invoice references are unique per university, and the same transaction reference can't be entered twice for one payment method unless the first payment was reversed. Amounts must be positive. Bank deposit (*depósito bancário*) is a payment method.
+- **Tesouraria operations** (`src/lib/dal/finance.ts`, no screens yet):
+  - `recordPayment` locks the invoice, refuses an amount above what is still owed, a payment on a paid or cancelled charge, a future date or one over a year old, and a missing reference for any method but cash; it takes the next receipt number, recomputes the status, logs `pagamento.registado` and notifies the student. A form submitted twice (same request key) records one payment, and the same bank or Multicaixa reference is refused with the receipt that already has it.
+  - `reversePayment` (needs *anular pagamentos* and a reason) keeps the payment, reopens the charge, logs and notifies.
+  - `cancelInvoice` (needs *anular cobranças* and a reason) only cancels a charge with no valid payments, and takes its unpaid late fee with it.
+  - Reads: `findStudents` (number, name, BI or email, with what each owes), `getStudentAccount`, `getPaymentForStaff`, `listDebtors`, and `cashSummary` for the daily closing (payments received and reversals made that day, by method and by cashier; a cashier without the reports permission sees only their own).
+  - Everything is limited to the person's faculty or course scope; payment events have their own *Tesouraria* filter in the activity log.
 - **Existing data.** The migration recalculates every invoice's status from its payments, gives each payment a code, continues each year's receipt numbering after the highest existing number, and gives any duplicate reference a `-2` suffix.
 
 ### Payment reminders and late fees

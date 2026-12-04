@@ -29,6 +29,7 @@ export const AUDIT_GROUPS = {
   estudantes: { label: "Estudantes", prefixes: ["estudante."] },
   pautas: { label: "Pautas", prefixes: ["pauta."] },
   estrutura: { label: "Estrutura", prefixes: ["estrutura."] },
+  tesouraria: { label: "Tesouraria", prefixes: ["pagamento.", "factura."] },
   definicoes: { label: "Definições e regras", prefixes: ["definicoes.", "regulamento.", "propinas."] },
 } as const;
 export type AuditGroup = keyof typeof AUDIT_GROUPS;
