@@ -62,3 +62,21 @@ export async function getDefaultScheme(db: DB, tenantId: string) {
     .limit(1);
   return scheme ?? null;
 }
+
+type SheetRulesSource = {
+  status: (typeof schema.gradeSheets.$inferSelect)["status"];
+  gradingSchemeId: string | null;
+  rulesSnapshot: { name: string; rules: GradingRules } | null;
+};
+
+/**
+ * The rules a pauta is judged by. Once validated, the ones frozen on it then:
+ * editing the regulation afterwards changes nothing in a validated or published
+ * pauta. Before that, the regulation in force.
+ */
+export async function sheetScheme(db: DB, tenantId: string, offeringId: string, sheet: SheetRulesSource) {
+  if ((sheet.status === "validada" || sheet.status === "publicada") && sheet.rulesSnapshot) {
+    return { id: sheet.gradingSchemeId, name: sheet.rulesSnapshot.name, rules: sheet.rulesSnapshot.rules, frozen: true };
+  }
+  return { ...(await resolveScheme(db, tenantId, offeringId)), frozen: false };
+}

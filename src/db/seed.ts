@@ -407,6 +407,7 @@ export async function seed(db: DB) {
         validatedAt: status === "validada" || status === "publicada" ? at(past ? 18 : 24) : null,
         publishedBy: status === "publicada" ? academic.id : null,
         publishedAt: status === "publicada" ? at(past ? 20 : 26) : null,
+        rulesSnapshot: status === "validada" || status === "publicada" ? { name: scheme.name, rules: DEFAULT_RULES } : null,
       })
       .returning();
 

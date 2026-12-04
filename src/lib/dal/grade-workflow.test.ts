@@ -176,6 +176,57 @@ describe("grade publication workflow", () => {
     const foreign: Viewer = { ...reviewer, tenantId: "00000000-0000-0000-0000-000000000000" };
     await expect(validateSheet(foreign, sheetId)).rejects.toThrow(/não encontrada/);
   });
+
+  it("keeps a validated or published pauta's rules when the regulation changes later", async () => {
+    const db = await getDb();
+    const [scheme] = await db
+      .select()
+      .from(schema.gradingSchemes)
+      .where(and(eq(schema.gradingSchemes.tenantId, reviewer.tenantId), eq(schema.gradingSchemes.isDefault, true)));
+    const before = (await getSheetDetail(reviewer, sheetId)).roster.map((r) => [r.studentId, r.grade?.final, r.grade?.result]);
+    // The published pauta above was validated under the default regulation: pass mark 10, 50/50.
+    await db.update(schema.gradingSchemes).set({ passMark: 15, continuousWeight: 70, examWeight: 30 }).where(eq(schema.gradingSchemes.id, scheme.id));
+    try {
+      const detail = await getSheetDetail(reviewer, sheetId);
+      expect(detail.scheme.frozen).toBe(true);
+      expect(detail.scheme.rules).toMatchObject({ passMark: 10, continuousWeight: 50, examWeight: 50 });
+      expect(detail.roster.map((r) => [r.studentId, r.grade?.final, r.grade?.result])).toEqual(before);
+      const pauta = await getPublishedPauta({ ...student }, sheetId);
+      expect(pauta?.rules.passMark).toBe(10);
+      expect(pauta?.rulesFrozen).toBe(true);
+
+      // A pauta not yet validated follows the regulation as it now stands.
+      const [draft] = await db
+        .select({ id: schema.gradeSheets.id })
+        .from(schema.gradeSheets)
+        .innerJoin(schema.offerings, eq(schema.offerings.id, schema.gradeSheets.offeringId))
+        .innerJoin(schema.disciplines, eq(schema.disciplines.id, schema.offerings.disciplineId))
+        .where(and(eq(schema.disciplines.code, "EI203"), eq(schema.gradeSheets.status, "submetida")));
+      const live = await getSheetDetail(reviewer, draft.id);
+      expect(live.scheme.frozen).toBe(false);
+      expect(live.scheme.rules.passMark).toBe(15);
+
+      // Returning a validated pauta unfreezes it: it is validated again under the rules then in force.
+      const [validated] = await db
+        .select({ id: schema.gradeSheets.id, rulesSnapshot: schema.gradeSheets.rulesSnapshot })
+        .from(schema.gradeSheets)
+        .innerJoin(schema.offerings, eq(schema.offerings.id, schema.gradeSheets.offeringId))
+        .innerJoin(schema.disciplines, eq(schema.disciplines.id, schema.offerings.disciplineId))
+        .where(and(eq(schema.disciplines.code, "EI202"), eq(schema.gradeSheets.status, "validada")));
+      expect(validated.rulesSnapshot?.rules.passMark).toBe(10);
+      await returnSheet(reviewer, validated.id, "Rever com o novo regulamento");
+      const [returned] = await db
+        .select({ rulesSnapshot: schema.gradeSheets.rulesSnapshot })
+        .from(schema.gradeSheets)
+        .where(eq(schema.gradeSheets.id, validated.id));
+      expect(returned.rulesSnapshot).toBeNull();
+    } finally {
+      await db
+        .update(schema.gradingSchemes)
+        .set({ passMark: scheme.passMark, continuousWeight: scheme.continuousWeight, examWeight: scheme.examWeight })
+        .where(eq(schema.gradingSchemes.id, scheme.id));
+    }
+  });
 });
 
 describe("exclusion from the exam for absences", () => {

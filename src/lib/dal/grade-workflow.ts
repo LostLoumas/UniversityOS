@@ -6,7 +6,7 @@ import { computeOutcome, isValidGrade, type GradingRules } from "@/lib/grading";
 import { EPOCH_LABEL } from "@/lib/locale";
 import { can, canAny } from "@/lib/permissions";
 import { absenceExclusions } from "./attendance";
-import { resolveScheme } from "./rules";
+import { resolveScheme, sheetScheme } from "./rules";
 import { courseInScope, isCourseInScope } from "./scope";
 
 /**
@@ -306,6 +306,7 @@ export async function validateSheet(viewer: Viewer, sheetId: string) {
     validatedBy: viewer.userId,
     validatedAt: new Date(),
     gradingSchemeId: scheme.id,
+    rulesSnapshot: { name: scheme.name, rules: scheme.rules },
   });
 }
 
@@ -323,7 +324,7 @@ export async function returnSheet(viewer: Viewer, sheetId: string, reason: strin
     viewer,
     sheetId,
     "devolucao",
-    { status: "devolvida", returnReason: reason.trim(), validatedBy: null, validatedAt: null },
+    { status: "devolvida", returnReason: reason.trim(), validatedBy: null, validatedAt: null, rulesSnapshot: null },
     reason.trim(),
   );
   const t = await sheetTitle(db, sheetId);
@@ -438,7 +439,7 @@ export async function getSheetDetail(viewer: Viewer, sheetId: string) {
     .orderBy(desc(gradeAuditLog.createdAt))
     .limit(200);
 
-  const scheme = await resolveScheme(db, viewer.tenantId, offeringId);
+  const scheme = await sheetScheme(db, viewer.tenantId, offeringId, sheet);
   // Until validation, exclusions follow the attendance as it stands; after it, the pauta keeps what was validated.
   const live = sheet.status === "rascunho" || sheet.status === "devolvida" || sheet.status === "submetida";
   const exclusions = live ? await absenceExclusions(db, viewer.tenantId, offeringId) : null;

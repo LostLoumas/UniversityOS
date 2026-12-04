@@ -120,6 +120,13 @@
       "when": 1796386904191,
       "tag": "0016_invigilators_by_user",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796388559455,
+      "tag": "0017_frozen_pauta_rules",
+      "breakpoints": true
     }
   ]
 }

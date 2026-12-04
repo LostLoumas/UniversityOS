@@ -69,7 +69,7 @@ export default async function LecturerSheetPage({ params }: PageProps<"/docente/
       <Card className="overflow-hidden">
         <GradeEntry key={version} sheetId={sheet.id} roster={rosterRows} rules={scheme.rules} editable={editable} />
       </Card>
-      <RulesNote rules={scheme.rules} />
+      <RulesNote rules={scheme.rules} frozen={scheme.frozen} />
 
       <Card className="mt-6">
         <CardHeader title="Histórico de alterações" subtitle="Cada lançamento, alteração e mudança de estado fica registada." />

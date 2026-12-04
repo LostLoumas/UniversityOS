@@ -5,7 +5,7 @@ import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { DEFAULT_RULES, isPassing, type GradeResult } from "@/lib/grading";
 import { daysUntil, todayInLuanda } from "@/lib/locale";
-import { resolveScheme, rulesFromScheme } from "./rules";
+import { rulesFromScheme, sheetScheme } from "./rules";
 import { applyFeeRules } from "./fees";
 
 /**
@@ -290,11 +290,16 @@ export async function getPublishedPauta(viewer: Viewer, sheetId: string) {
   if (!header) return null;
 
   const db = await getDb();
-  const [{ offeringId }] = await db
-    .select({ offeringId: s.gradeSheets.offeringId })
+  const [sheet] = await db
+    .select({
+      offeringId: s.gradeSheets.offeringId,
+      status: s.gradeSheets.status,
+      gradingSchemeId: s.gradeSheets.gradingSchemeId,
+      rulesSnapshot: s.gradeSheets.rulesSnapshot,
+    })
     .from(s.gradeSheets)
     .where(and(eq(s.gradeSheets.id, sheetId), eq(s.gradeSheets.tenantId, viewer.tenantId), PUBLISHED));
-  const scheme = await resolveScheme(db, viewer.tenantId, offeringId);
+  const scheme = await sheetScheme(db, viewer.tenantId, sheet.offeringId, sheet);
 
   const visibility = profile.institution.settings.pautaVisibility;
   const rows = await db
@@ -324,6 +329,7 @@ export async function getPublishedPauta(viewer: Viewer, sheetId: string) {
   return {
     header,
     rules: scheme.rules,
+    rulesFrozen: scheme.frozen,
     visibility,
     rows: rows.map((r) => ({
       ...r,

@@ -18,7 +18,7 @@ export default async function PautaPage({ params }: PageProps<"/estudante/pautas
   if (!isUuid(id)) notFound();
   const pauta = await getPublishedPauta(viewer, id);
   if (!pauta) notFound();
-  const { header, rows, rules, visibility } = pauta;
+  const { header, rows, rules, rulesFrozen, visibility } = pauta;
 
   return (
     <>
@@ -76,7 +76,7 @@ export default async function PautaPage({ params }: PageProps<"/estudante/pautas
           </table>
         </div>
       </Card>
-      <RulesNote rules={rules} />
+      <RulesNote rules={rules} frozen={rulesFrozen} />
     </>
   );
 }

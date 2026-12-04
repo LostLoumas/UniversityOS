@@ -9,6 +9,7 @@
  */
 import { sql } from "drizzle-orm";
 import type { DocumentContent, DocumentKind } from "@/lib/documents";
+import type { GradingRules } from "@/lib/grading";
 import {
   type AnyPgColumn,
   bigint,
@@ -507,10 +508,16 @@ export const gradeSheets = pgTable(
       .references(() => offerings.id),
     epoch: assessmentEpoch("epoch").notNull().default("normal"),
     status: gradeSheetStatus("status").notNull().default("rascunho"),
-    /** Snapshot of the rules used when the sheet was validated. */
+    /** The regulation the sheet was validated under. */
     gradingSchemeId: uuid("grading_scheme_id").references(
       () => gradingSchemes.id,
     ),
+    /**
+     * The rules themselves, frozen at validation: a validated or published
+     * pauta keeps them when the regulation is edited later. Cleared when the
+     * pauta is returned to the docente.
+     */
+    rulesSnapshot: jsonb("rules_snapshot").$type<{ name: string; rules: GradingRules }>(),
     submittedBy: uuid("submitted_by").references(() => users.id),
     submittedAt: timestamp("submitted_at", { withTimezone: true }),
     validatedBy: uuid("validated_by").references(() => users.id),

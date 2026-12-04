@@ -5,10 +5,12 @@ import { logoutAction } from "@/app/actions/auth";
 import { getViewer } from "@/lib/auth";
 import { academicHomeFor, adminHomeFor, canAny, tesourariaHomeFor, type Permission } from "@/lib/permissions";
 import { scopeName } from "@/lib/dal/scope";
-import { AreaMenu, StaffNavLinksLive } from "./staff-nav-links";
+import { countUnread } from "@/lib/dal/student";
+import { AREA_BASE, type StaffArea } from "@/lib/staff-areas";
+import { AreaMenu, NotificationsLink, StaffNavLinksLive } from "./staff-nav-links";
 
 export type StaffLink = { href: string; label: string; exact?: boolean; also?: string; perms?: Permission[] };
-type AreaKey = "docente" | "academico" | "tesouraria" | "admin";
+type AreaKey = StaffArea;
 
 async function Who() {
   const v = await getViewer();
@@ -30,6 +32,13 @@ async function NavLinks({ links }: { links: StaffLink[] }) {
     .filter((l) => !l.perms || canAny(v, l.perms))
     .map(({ href, label, exact, also }) => ({ href, label, exact, also }));
   return <StaffNavLinksLive links={visible} />;
+}
+
+/** The bell, leading to this person's notifications inside the current area. */
+async function Notifications({ area }: { area: AreaKey }) {
+  const v = await getViewer();
+  if (!v) return null;
+  return <NotificationsLink href={`${AREA_BASE[area]}/notificacoes`} unread={await countUnread(v)} />;
 }
 
 /** Links to the other areas this person can work in. */
@@ -87,6 +96,9 @@ export function StaffShell({
             <NavLinks links={links} />
           </Suspense>
           <div className="ml-auto flex shrink-0 items-center gap-3">
+            <Suspense fallback={<span className="size-9" aria-hidden />}>
+              <Notifications area={areaKey} />
+            </Suspense>
             <Suspense fallback={null}>
               <AreaSwitcher current={areaKey} />
             </Suspense>

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { LayoutGrid } from "lucide-react";
+import { Bell, LayoutGrid } from "lucide-react";
 
 type NavLinkDef = { href: string; label: string; exact?: boolean; also?: string };
 
@@ -103,5 +103,27 @@ export function AreaMenu({ areas }: { areas: { key: string; label: string; href:
         ))}
       </nav>
     </details>
+  );
+}
+
+/** The bell in the staff header, with the number of notifications not yet read. */
+export function NotificationsLink({ href, unread }: { href: string; unread: number }) {
+  const pathname = usePathname();
+  const label = unread ? `Notificações (${unread} por ler)` : "Notificações";
+  return (
+    <Link
+      href={href}
+      aria-label={label}
+      title={label}
+      aria-current={pathname === href ? "page" : undefined}
+      className="relative grid size-9 place-items-center rounded-full text-ink-2 hover:bg-sunken aria-[current=page]:bg-rio-soft aria-[current=page]:text-rio"
+    >
+      <Bell className="size-[18px]" />
+      {unread > 0 && (
+        <span className="absolute -top-0.5 -right-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-rio px-1 text-[11px] font-bold text-white tabular">
+          {unread > 99 ? "99+" : unread}
+        </span>
+      )}
+    </Link>
   );
 }

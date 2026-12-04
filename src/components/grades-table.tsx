@@ -118,7 +118,8 @@ export function GradesTable({ rows, rules }: { rows: GradeRow[]; rules: GradingR
   );
 }
 
-export function RulesNote({ rules }: { rules: GradingRules }) {
+/** `frozen`: the pauta was validated, and keeps the rules in force then. */
+export function RulesNote({ rules, frozen = false }: { rules: GradingRules; frozen?: boolean }) {
   const parts = [
     `Nota final = ${rules.continuousWeight}% avaliação contínua + ${rules.examWeight}% exame`,
     `aprovação com ${rules.passMark} valores ou mais`,
@@ -127,7 +128,10 @@ export function RulesNote({ rules }: { rules: GradingRules }) {
   if (rules.examAdmissionMin !== null) parts.push(`admissão a exame com ${rules.examAdmissionMin} ou mais`);
   return (
     <p className="mt-4 px-1 text-[12px] text-ink-3">
-      {parts.join(" · ")}. Regras definidas pelo regulamento de avaliação da universidade.
+      {parts.join(" · ")}.{" "}
+      {frozen
+        ? "Regras do regulamento de avaliação em vigor quando a pauta foi validada; alterações posteriores ao regulamento não a mudam."
+        : "Regras definidas pelo regulamento de avaliação da universidade."}
     </p>
   );
 }

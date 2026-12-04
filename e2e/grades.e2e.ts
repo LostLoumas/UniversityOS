@@ -5,7 +5,8 @@ import { sessionAs } from "./helpers";
  * Grade entry end to end: the docente completes a partly graded pauta,
  * corrects a grade (a reason is required), submits it, and the Área
  * Académica finds it waiting for validation. Matemática Discreta is the demo
- * docente's pauta still in draft.
+ * docente's pauta still in draft. The Secretaria is told through the
+ * notifications in its header.
  */
 test("a lecturer enters the missing grades, corrects one with a reason, and submits the pauta", async ({ browser }) => {
   const docente = await sessionAs(browser, "Docente");
@@ -59,8 +60,21 @@ test("a lecturer enters the missing grades, corrects one with a reason, and subm
   await expect(docente.getByText(/Esta pauta já foi submetida/)).toBeVisible();
   await expect(submit).toHaveCount(0);
 
-  // The Área Académica has it waiting.
+  // The Área Académica is told, from the bell in its header, and has it waiting.
   const secretaria = await sessionAs(browser, "Área Académica");
   await secretaria.goto("/academico?estado=submetida");
   await expect(secretaria.locator("main").getByText("Matemática Discreta").first()).toBeVisible();
+  await secretaria.getByRole("link", { name: /^Notificações \(\d+ por ler\)$/ }).click();
+  await expect(secretaria).toHaveURL(/\/academico\/notificacoes$/);
+  const notice = secretaria.getByRole("list", { name: "Notificações" }).getByRole("link", { name: /Pauta para validação.*Matemática Discreta/ });
+  await expect(notice).toBeVisible();
+  await secretaria.getByRole("button", { name: "Marcar todas como lidas" }).click();
+  await expect(secretaria.getByText("Está tudo lido.")).toBeVisible();
+  await expect(secretaria.getByRole("link", { name: "Notificações", exact: true })).toBeVisible();
+  await notice.click();
+  await expect(secretaria.getByRole("heading", { level: 1, name: "Matemática Discreta" })).toBeVisible();
+
+  // Someone with no pages in an area reads their notifications in their own.
+  await docente.goto("/admin/notificacoes");
+  await expect(docente).toHaveURL(/\/docente\/notificacoes$/);
 });

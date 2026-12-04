@@ -26,7 +26,8 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
   const { sheet, meta, roster, audit, scheme } = detail;
   const rules = scheme.rules;
 
-  // Recompute with the regulation and attendance in force so reviewers see exactly what will be published.
+  // Recompute with the rules the pauta is judged by (the regulation in force until validation, then the ones frozen on it)
+  // and the attendance in force, so reviewers see exactly what will be published.
   const rows = roster.map((r) => {
     const o = computeOutcome(
       {
@@ -139,7 +140,7 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
           </div>
         </Card>
       </div>
-      <RulesNote rules={rules} />
+      <RulesNote rules={rules} frozen={scheme.frozen} />
     </>
   );
 }
