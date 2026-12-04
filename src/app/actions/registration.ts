@@ -1,6 +1,8 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { clientIp } from "@/lib/request";
+import { LIMITS, minutesBlocked, recordFailure, throttleKey } from "@/lib/dal/throttle";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { createSession, requirePermission } from "@/lib/auth";
@@ -179,8 +181,21 @@ export async function activateAccountAction(_: ActivateState, form: FormData): P
     password: String(form.get("password") ?? ""),
     passwordConfirm: String(form.get("passwordConfirm") ?? ""),
   };
+  const ip = await clientIp();
+  const keys = ip ? [throttleKey("activacao:ip", ip, LIMITS.activationIp)] : [];
+  const wait = await minutesBlocked(keys);
+  if (wait > 0) {
+    return {
+      error: `Demasiadas tentativas falhadas. Tente de novo dentro de ${wait === 1 ? "1 minuto" : `${wait} minutos`}.`,
+      identifier: input.identifier,
+      biNumber: input.biNumber,
+    };
+  }
   const result = await activateAccount(TENANT_SLUG, input);
-  if (!result.ok) return { error: result.error, identifier: input.identifier, biNumber: input.biNumber };
+  if (!result.ok) {
+    if (result.guess) await recordFailure(keys);
+    return { error: result.error, identifier: input.identifier, biNumber: input.biNumber };
+  }
   await createSession(result.userId, result.tenantId);
   redirect("/estudante");
 }

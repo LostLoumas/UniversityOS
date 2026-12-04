@@ -2,6 +2,7 @@ import "server-only";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as schema from "./schema";
+import { assertProductionConfig } from "@/lib/config";
 import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 
@@ -17,8 +18,13 @@ const MIGRATIONS = path.join(process.cwd(), "drizzle");
  *   so the project runs locally with no database server to install.
  *
  * Migrations run on first use; an empty database is seeded with demo data.
+ * In production the embedded database is only allowed with DEMO_MODE=true
+ * (see `assertProductionConfig`).
  */
 async function connect(): Promise<DB> {
+  // A production portal without its database would otherwise run on the demo
+  // university with published demo accounts.
+  assertProductionConfig();
   if (process.env.DATABASE_URL) {
     const { Pool } = await import("pg");
     const { drizzle } = await import("drizzle-orm/node-postgres");

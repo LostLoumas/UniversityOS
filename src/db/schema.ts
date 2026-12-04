@@ -766,6 +766,21 @@ export const sessions = pgTable("sessions", {
 });
 
 /**
+ * Failed sign-in and activation attempts, for throttling. Keys are hashes of
+ * the email or the IP address, never the values themselves. Rows older than a
+ * day are deleted as new ones arrive.
+ */
+export const authAttempts = pgTable(
+  "auth_attempts",
+  {
+    id: id(),
+    keyHash: text("key_hash").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("auth_attempts_key_time_idx").on(t.keyHash, t.createdAt), index("auth_attempts_time_idx").on(t.createdAt)],
+);
+
+/**
  * Activity log for everything outside grade entry (which has its own
  * grade_audit_log): sign-ins, registrations, user and permission changes,
  * settings and academic structure. Append-only.

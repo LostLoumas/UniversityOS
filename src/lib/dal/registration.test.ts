@@ -149,7 +149,7 @@ describe("account activation", () => {
     const [r] = await registerStudents(secretaria, [data], { generateFees: false });
 
     const wrongBi = await activateAccount("palanca", activation(r.studentNumber, nextBi(), r.activationCode));
-    expect(wrongBi).toEqual({ ok: false, error: expect.stringMatching(/não correspondem/) });
+    expect(wrongBi).toEqual({ ok: false, error: expect.stringMatching(/não correspondem/), guess: true });
 
     const ok = await activateAccount("palanca", activation(r.studentNumber, data.biNumber.toLowerCase(), r.activationCode.replace("-", "")));
     expect(ok.ok).toBe(true);

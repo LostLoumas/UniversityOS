@@ -12,6 +12,7 @@ Everything is in Portuguese (Angola): amounts in Kwanza (Kz), dates as DD/MM/YYY
 | Grade entry | Docente | Enter avaliação contínua and exam grades for assigned disciplinas, submit the pauta, see what was returned and why | `/docente` |
 | Pauta review | Secretaria Académica | Validate, return with a reason, or publish submitted pautas; every change is audited | `/academico` |
 | Student registration | Secretaria Académica | Register one student or import a CSV spreadsheet; automatic student number, institutional email, turma enrolment and fees; printable registration slip with activation code | `/academico/estudantes` |
+| Sign-in protection | Everyone | One answer for unknown email, wrong password and unactivated account; an account is locked for 15 minutes after 5 wrong passwords, an address after 20; activation limited to 10 wrong attempts per address | `/entrar`, `/ativar` |
 | Account activation | Students and staff | First access with the code from the slip, BI and student number or email; the person chooses their own password | `/ativar` |
 | Fee plans | Secretaria, Tesouraria | Matrícula and monthly propina per course and academic year | `/academico/propinas` |
 | Grading regulation | Secretaria Académica | Scale, pass mark, weights, exam admission and exemption rules, rounding, with live preview | `/academico/regulamento` |
@@ -19,10 +20,12 @@ Everything is in Portuguese (Angola): amounts in Kwanza (Kz), dates as DD/MM/YYY
 | Permissions and scope | Administrador | Fixed permissions per role, extra permissions per person, and limiting a person to one faculty or course | `/admin/permissoes`, each person's page |
 | Academic structure | Administrador | Faculties, departments, courses, curriculum, academic calendar, turmas, opening disciplinas and assigning docentes | `/admin/estrutura` |
 | University settings | Administrador | Identification, contacts, email domain, pauta visibility, payment reminders and late fees | `/admin/definicoes` |
-| Activity log | Administrador | Sign-ins and failed attempts, account and permission changes, registrations, structure and settings changes, every pauta step | `/admin/actividade` |
+| Activity log | Administrador | Sign-ins, failed attempts (the first of a burst and the lock), account and permission changes, registrations, structure and settings changes, every pauta step | `/admin/actividade` |
 | Payment reminders and late fees | Automatic | Notice N days before each due date; one late fee per late propina, from a start date | Student portal, `/api/tarefas/propinas` |
 
-Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees.
+Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → production guards and sign-in throttling.
+
+The full technical audit, with what is still missing and the plan for the Tesouraria, is in [docs/audit/phase-0-technical-audit.md](docs/audit/phase-0-technical-audit.md).
 
 ## Not built yet
 
@@ -83,24 +86,29 @@ To start again from fresh demo data, stop the dev server and run `npm run db:res
 | `DATABASE_URL` | PostgreSQL for production. Without it, the embedded PGlite database is used. |
 | `PGLITE_DIR` | Folder of the embedded database (default `.data/pglite`). |
 | `SEED_DEMO` | `false` stops the embedded database from being seeded. |
-| `DEMO_MODE` | `true` shows the demo accounts on the sign-in page in production. |
+| `DEMO_MODE` | `true` makes a production server a demonstration: embedded database with demo data, and the demo accounts on the sign-in page. Never set it on a real university's portal. |
 | `DEFAULT_TENANT_SLUG` | Which university this deployment serves (default `palanca`). |
-| `PUBLIC_URL` | The portal's address, printed on activation slips. Defaults to the current request's address. |
+| `PUBLIC_URL` | The portal's address, printed on activation slips. Required in production; in development the request's address is used. |
 | `CRON_SECRET` | Enables the daily reminders and late-fee task at `/api/tarefas/propinas`. |
 
-In production, set `DATABASE_URL`; migrations run on start and no demo data is seeded. Schedule a daily call to `/api/tarefas/propinas` with `Authorization: Bearer $CRON_SECRET`.
+In production, set `DATABASE_URL` and `PUBLIC_URL`; migrations run on start and no demo data is seeded. Without them (and without `DEMO_MODE=true`) the server refuses every request and logs which variable is missing, rather than running on demo data. Schedule a daily call to `/api/tarefas/propinas` with `Authorization: Bearer $CRON_SECRET`.
+
+Sign-in throttling counts failures per email and per client address. The address comes from the `X-Forwarded-For` header, so put the portal behind a proxy that sets it; a client that forges the header escapes only the per-address limit, not the per-account one.
 
 ## Scripts and tests
 
-- `npm test`: 60 tests in 7 files, against an in-memory database seeded with the demo university:
+- `npm test`: 78 tests in 10 files, against an in-memory database seeded with the demo university:
   - grading engine and its examples;
   - registration rules and CSV parsing;
   - the grade workflow, including notifications;
   - registration and activation;
   - administration: staff accounts, permissions, faculty/course scope, suspension, settings, activity log and academic structure;
   - payment reminders and late fees;
-  - adding missing demo accounts to an existing demo database.
+  - adding missing demo accounts to an existing demo database;
+  - sign-in and activation through the real server actions: identical errors, account and address locks, suspended accounts;
+  - the production configuration check.
 - `npm run typecheck`, `npm run lint`, `npm run build`
+- CI (`.github/workflows/ci.yml`) runs lint, type check, tests, a check that every schema change has a migration, and the build on every pull request and on `main`.
 - `npm run db:generate`: create a migration after editing `src/db/schema.ts`
 - `npm run db:reset`: delete the local embedded database
 
@@ -174,6 +182,13 @@ Students don't sign themselves up: the Secretaria Académica registers them (`/a
 An account that has not been activated has no password at all (`users.password_hash` is null), so it cannot be signed in to. Fee plans per course and academic year are edited at `/academico/propinas` (also open to the finance role); changing a plan does not alter invoices already issued.
 
 Set `PUBLIC_URL` to the portal's address so the slips print it; otherwise the address of the current request is used.
+
+### Sign-in protection
+
+- **One answer for every failure.** An unknown email, a wrong password and an account that hasn't been activated all get the same message, and each runs the same password check, so neither the message nor the response time tells someone which emails have accounts. A suspended account is only reported to someone who typed its correct password.
+- **Throttling** (`src/lib/dal/throttle.ts`, table `auth_attempts`): 5 wrong passwords for one email lock it for 15 minutes, counted from the last failure; 20 from one address lock that address; activation allows 10 wrong attempts (unknown student, wrong BI or code) per address, on top of the 5-attempt lock on each code. Unknown emails lock the same way. A successful sign-in clears that email's failures. Only SHA-256 hashes of emails and addresses are stored, and rows older than a day are deleted.
+- **Activity log**: the first failure of a burst (`auth.falha`) and the lock (`auth.bloqueio`) are recorded, not every attempt, so the log can't be flooded.
+- **Production guard** (`src/lib/config.ts`, checked at server start by `src/instrumentation.ts` and again when the database connects): a production server without `DATABASE_URL` or `PUBLIC_URL` refuses to serve, unless it is explicitly a demonstration server (`DEMO_MODE=true`). The demo accounts are decided per request, so a build can never bake them into a real portal's sign-in page.
 
 ### Administração
 

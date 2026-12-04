@@ -515,7 +515,10 @@ const GENERIC = "Os dados não correspondem. Confirme o n.º de estudante (ou em
 export async function activateAccount(
   tenantSlug: string,
   input: ActivationInput,
-): Promise<{ ok: true; userId: string; tenantId: string } | { ok: false; error: string }> {
+): Promise<
+  // `guess`: the details did not match an account; counts towards throttling.
+  { ok: true; userId: string; tenantId: string } | { ok: false; error: string; guess?: true }
+> {
   const code = normalizeActivationCode(input.code);
   const identifier = input.identifier.trim().toLowerCase();
   const bi = input.biNumber.trim().toUpperCase().replace(/\s/g, "");
@@ -527,7 +530,7 @@ export async function activateAccount(
 
   const db = await getDb();
   const [inst] = await db.select({ id: s.institutions.id }).from(s.institutions).where(eq(s.institutions.slug, tenantSlug));
-  if (!inst) return { ok: false, error: GENERIC };
+  if (!inst) return { ok: false, error: GENERIC, guess: true };
 
   const [user] = await db
     .select({ id: s.users.id, bi: s.users.biNumber, number: s.students.studentNumber })
@@ -537,7 +540,7 @@ export async function activateAccount(
       and(eq(s.users.tenantId, inst.id), or(eq(s.users.email, identifier), eq(s.students.studentNumber, identifier))),
     )
     .limit(1);
-  if (!user) return { ok: false, error: GENERIC };
+  if (!user) return { ok: false, error: GENERIC, guess: true };
 
   const [activation] = await db
     .select()
@@ -560,7 +563,7 @@ export async function activateAccount(
         .set({ failedAttempts: sql`${s.accountActivations.failedAttempts} + 1` })
         .where(eq(s.accountActivations.id, activation.id));
     }
-    return { ok: false as const, error: GENERIC };
+    return { ok: false as const, error: GENERIC, guess: true as const };
   };
 
   if (user.bi !== bi) return fail();

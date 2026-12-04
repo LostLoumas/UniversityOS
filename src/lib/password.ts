@@ -20,3 +20,17 @@ export async function verifyPassword(password: string, stored: string) {
   const actual = await scryptAsync(password, Buffer.from(saltB64, "base64"), expected.length);
   return timingSafeEqual(actual, expected);
 }
+
+let dummyHash: Promise<string> | undefined;
+
+/**
+ * Check a password when there may be no hash to check it against (unknown
+ * email, account not yet activated). Takes the same time either way, so the
+ * response time does not reveal which emails have accounts.
+ */
+export async function verifyPasswordOrNothing(password: string, stored: string | null | undefined) {
+  if (stored) return verifyPassword(password, stored);
+  dummyHash ??= hashPassword(randomBytes(16).toString("hex"));
+  await verifyPassword(password, await dummyHash);
+  return false;
+}

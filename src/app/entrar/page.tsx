@@ -1,9 +1,17 @@
-import { LoginForm } from "./login-form";
+import { Suspense } from "react";
+import { connection } from "next/server";
+import { DemoLogin, LoginForm } from "./login-form";
 import { DEMO_ACCOUNTS, DEMO_PASSWORD } from "@/db/seed";
+import { demoMode } from "@/lib/config";
 
 export const metadata = { title: "Entrar" };
 
-const showDemo = process.env.DATABASE_URL === undefined || process.env.DEMO_MODE === "true";
+/** Demo accounts, decided per request so a build never bakes them into a production page. */
+async function DemoAccounts() {
+  await connection();
+  if (!demoMode()) return null;
+  return <DemoLogin demo={DEMO_ACCOUNTS.map((a) => ({ ...a, password: DEMO_PASSWORD }))} />;
+}
 
 export default function LoginPage() {
   return (
@@ -25,9 +33,10 @@ export default function LoginPage() {
           <p className="font-display text-[22px] font-medium tracking-tight lg:hidden">UniversityOS</p>
           <h2 className="mt-8 font-display text-[32px] leading-tight font-medium lg:mt-0">Entrar</h2>
           <p className="mt-1 text-[15px] text-ink-2">Use o seu email institucional.</p>
-          <LoginForm
-            demo={showDemo ? DEMO_ACCOUNTS.map((a) => ({ ...a, password: DEMO_PASSWORD })) : []}
-          />
+          <LoginForm />
+          <Suspense fallback={null}>
+            <DemoAccounts />
+          </Suspense>
         </div>
       </section>
     </div>

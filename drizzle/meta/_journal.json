@@ -29,6 +29,13 @@
       "when": 1796269244992,
       "tag": "0003_scopes_and_late_fees",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796342812145,
+      "tag": "0004_auth_throttling",
+      "breakpoints": true
     }
   ]
 }
