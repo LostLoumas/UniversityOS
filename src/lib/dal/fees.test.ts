@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/db";
+import type { Viewer } from "@/lib/auth";
+import { formatKz } from "@/lib/locale";
 import { addDays, applyFeeRules, lateFeeCents } from "./fees";
+import { cancelInvoice, recordPayment } from "./finance";
 
 /** Against the seeded demo university: propinas due on the 10th, Nov 2026 onwards unpaid. */
 
@@ -68,5 +71,59 @@ describe("payment reminders and late fees", () => {
     // A fine is never fined, and turning the rule off stops new fines.
     await setSettings({ lateFeePercent: 0 });
     expect(await applyFeeRules(inst.id, { today: "2027-02-01" })).toEqual({ reminders: 0, lateFees: 0 });
+  });
+
+  it("follow what the Tesouraria records: nothing for a paid or cancelled charge, the rest for a partly paid one", async () => {
+    const { db, inst, setSettings } = await setup();
+    const [u] = await db.select().from(schema.users).where(eq(schema.users.email, "tesouraria@unipalanca.test"));
+    const head = { userId: u.id, tenantId: u.tenantId, role: u.role, fullName: u.fullName, email: u.email, grants: u.grants } as Viewer;
+    const [student] = await db
+      .select({ id: schema.students.id, userId: schema.students.userId, tenantId: schema.students.tenantId })
+      .from(schema.students)
+      .innerJoin(schema.users, eq(schema.users.id, schema.students.userId))
+      .where(eq(schema.users.email, "estudante@unipalanca.test"));
+
+    const charge = async (name: string) =>
+      (
+        await db
+          .insert(schema.invoices)
+          .values({
+            tenantId: student.tenantId,
+            studentId: student.id,
+            kind: "propina",
+            description: `Propina de ${name}`,
+            reference: `PREGRA-${name.toUpperCase()}`,
+            amountCents: 48_500_00,
+            dueDate: "2027-03-10",
+          })
+          .returning()
+      )[0];
+    const paid = await charge("teste paga");
+    const partly = await charge("teste parcial");
+    const cancelled = await charge("teste anulada");
+
+    const counter = new Date("2027-03-05T10:00:00+01:00");
+    await recordPayment(head, { invoiceId: paid.id, amountCents: 48_500_00, method: "numerario" }, counter);
+    await recordPayment(head, { invoiceId: partly.id, amountCents: 20_000_00, method: "numerario" }, counter);
+    await cancelInvoice(head, cancelled.id, "Estudante com bolsa integral", counter);
+
+    await setSettings({ paymentReminderDays: 7, lateFeePercent: 10, lateFeeFrom: "2027-03-01" });
+    await applyFeeRules(inst.id, { studentId: student.id, today: "2027-03-05" });
+    const reminders = await db
+      .select()
+      .from(schema.notifications)
+      .where(and(eq(schema.notifications.userId, student.userId), eq(schema.notifications.title, "Pagamento a vencer")));
+    const about = (i: { description: string }) => reminders.filter((r) => r.body.startsWith(`${i.description}:`));
+    expect(about(paid)).toEqual([]);
+    expect(about(cancelled)).toEqual([]);
+    expect(about(partly)).toHaveLength(1);
+    expect(about(partly)[0].body).toContain(formatKz(28_500_00));
+
+    await applyFeeRules(inst.id, { studentId: student.id, today: "2027-03-11" });
+    const fines = await db
+      .select()
+      .from(schema.invoices)
+      .where(inArray(schema.invoices.penaltyForId, [paid.id, partly.id, cancelled.id]));
+    expect(fines.map((f) => [f.penaltyForId, f.amountCents])).toEqual([[partly.id, 2_850_00]]);
   });
 });

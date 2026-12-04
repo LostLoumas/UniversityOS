@@ -23,7 +23,7 @@ export default async function ActivityPage({ searchParams }: PageProps<"/admin/a
       <PageHeader
         eyebrow="Administração"
         title="Actividade"
-        description="Registo permanente de entradas, contas, permissões, registos de estudantes, pautas, estrutura e definições. Nada aqui pode ser apagado ou editado."
+        description="Registo permanente de entradas, contas, permissões, registos de estudantes, pautas, pagamentos, estrutura e definições. Nada aqui pode ser apagado ou editado."
       />
       <Segmented
         active={group ?? "tudo"}

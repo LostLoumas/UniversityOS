@@ -4,6 +4,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { getDb, schema as s, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { recordAudit } from "@/lib/audit";
+import { needsReference } from "@/lib/finance";
 import { formatKz, todayInLuanda } from "@/lib/locale";
 import { can, canAny, type Permission } from "@/lib/permissions";
 import { addDays } from "./fees";
@@ -24,7 +25,7 @@ export type PaymentMethod = (typeof s.paymentMethod.enumValues)[number];
 export const PAYMENT_METHODS = s.paymentMethod.enumValues;
 
 /** Methods that leave a reference (bank, Multicaixa, TPA): it is required, and can't be entered twice. */
-export const METHODS_WITH_REFERENCE: readonly PaymentMethod[] = PAYMENT_METHODS.filter((m) => m !== "numerario");
+export const METHODS_WITH_REFERENCE: readonly PaymentMethod[] = PAYMENT_METHODS.filter(needsReference);
 
 const TREASURY: readonly Permission[] = ["pagamentos.registar", "pagamentos.anular", "facturas.anular", "tesouraria.relatorios"];
 
@@ -563,17 +564,19 @@ export async function cashSummary(viewer: Viewer, opts: { day?: string; cashierI
       .innerJoin(s.users, eq(s.users.id, s.students.userId))
       .leftJoin(recorder, eq(recorder.id, s.payments.recordedBy));
 
-  const received = await query()
+  // Every receipt issued that day, reversed ones included, so the numbering shows no gaps.
+  const issued = await query()
     .where(
       and(
         ...base,
-        eq(s.payments.status, "valida"),
         gte(s.payments.recordedAt, from),
         lt(s.payments.recordedAt, to),
         cashierId ? eq(s.payments.recordedBy, cashierId) : undefined,
       ),
     )
     .orderBy(asc(s.payments.recordedAt));
+  // What is still valid is what the till and the bank slips must add up to.
+  const received = issued.filter((r) => r.reversedAt === null);
   const reversed = await query()
     .where(
       and(
@@ -598,6 +601,7 @@ export async function cashSummary(viewer: Viewer, opts: { day?: string; cashierI
   return {
     day,
     cashierId,
+    issued,
     received,
     reversed,
     byMethod: sumBy(received, (r) => r.method),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { can, cleanGrants, effectivePermissions, GRANTABLE, PERMISSIONS, SCOPABLE } from "./permissions";
+import { can, cleanGrants, effectivePermissions, GRANTABLE, homeFor, PERMISSIONS, SCOPABLE, tesourariaHomeFor } from "./permissions";
 
 /** The Tesouraria permissions, on top of the existing role + grants + scope model. */
 describe("Tesouraria permissions", () => {
@@ -48,5 +48,12 @@ describe("Tesouraria permissions", () => {
       .filter(([, d]) => d.group === "Tesouraria")
       .map(([p]) => p);
     expect(tesouraria).toEqual(["propinas.editar", "pagamentos.registar", "pagamentos.anular", "facturas.anular", "tesouraria.relatorios"]);
+  });
+
+  it("open the Tesouraria area", () => {
+    expect(homeFor(cashier)).toBe("/tesouraria");
+    expect(tesourariaHomeFor({ role: "academic_admin", grants: ["tesouraria.relatorios"] })).toBe("/tesouraria/dividas");
+    expect(tesourariaHomeFor({ role: "academic_admin" })).toBeNull();
+    expect(tesourariaHomeFor({ role: "institution_admin" })).toBe("/tesouraria");
   });
 });

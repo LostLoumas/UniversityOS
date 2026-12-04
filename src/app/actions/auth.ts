@@ -9,10 +9,9 @@ import { clientIp } from "@/lib/request";
 import { clearFailures, LIMITS, minutesBlocked, recordFailure, throttleKey, WINDOW_MS } from "@/lib/dal/throttle";
 import { recordAudit } from "@/lib/audit";
 import { homeFor } from "@/lib/permissions";
+import { tenantSlug } from "@/lib/config";
 
 export type LoginState = { error?: string; email?: string };
-
-const TENANT_SLUG = process.env.DEFAULT_TENANT_SLUG ?? "palanca";
 
 /** The same answer for an unknown email, a wrong password and an account not yet activated. */
 const WRONG = "Email ou palavra-passe incorrectos. Primeiro acesso? Active a conta com o código da secretaria.";
@@ -39,7 +38,7 @@ export async function loginAction(_: LoginState, form: FormData): Promise<LoginS
     .select({ user: schema.users })
     .from(schema.users)
     .innerJoin(schema.institutions, eq(schema.institutions.id, schema.users.tenantId))
-    .where(and(eq(schema.institutions.slug, TENANT_SLUG), eq(schema.users.email, email)))
+    .where(and(eq(schema.institutions.slug, tenantSlug()), eq(schema.users.email, email)))
     .limit(1);
 
   if (!row || !(await verifyPasswordOrNothing(password, row.user.passwordHash))) {

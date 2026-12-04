@@ -18,6 +18,14 @@ export function demoMode(env: Env = process.env) {
   return !env.DATABASE_URL;
 }
 
+/**
+ * The university this deployment serves. One per deployment for now; with
+ * several, it would come from the request host.
+ */
+export function tenantSlug(env: Env = process.env) {
+  return env.DEFAULT_TENANT_SLUG ?? "palanca";
+}
+
 /** What is missing for a real (non-demo) production deployment. Empty when fine. */
 export function productionConfigProblems(env: Env = process.env): string[] {
   if (env.NODE_ENV !== "production" || isBuild(env) || demoMode(env)) return [];

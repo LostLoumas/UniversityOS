@@ -466,11 +466,18 @@ export async function getFinance(viewer: Viewer) {
     .where(and(eq(s.payments.tenantId, viewer.tenantId), eq(s.payments.studentId, studentId)))
     .orderBy(desc(s.payments.paidAt));
 
+  // Where to pay: the Tesouraria is at the university's address.
+  const [institution] = await db
+    .select({ phone: s.institutions.phone, address: s.institutions.address, municipality: s.institutions.municipality })
+    .from(s.institutions)
+    .where(eq(s.institutions.id, viewer.tenantId));
+
   const open = invoices.filter((i) => i.outstanding > 0);
   return {
     invoices,
     payments,
     open,
+    institution,
     outstandingTotal: open.reduce((sum, i) => sum + i.outstanding, 0),
     overdueTotal: open.filter((i) => i.overdue).reduce((sum, i) => sum + i.outstanding, 0),
     nextDue: open.find((i) => !i.overdue) ?? null,

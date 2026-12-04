@@ -8,12 +8,14 @@ Everything is in Portuguese (Angola): amounts in Kwanza (Kz), dates as DD/MM/YYY
 
 | Area | Who uses it | What works | Where |
 |---|---|---|---|
-| Student portal | Estudante | Current-semester grades, all published grades and pautas, timetable and exam dates, attendance, fees with receipts, notifications, document requests, printable histórico académico, personal data | `/estudante` |
+| Student portal | Estudante | Current-semester grades, all published grades and pautas, timetable and exam dates, attendance, fees with receipts and how to pay them, notifications, document requests, printable histórico académico, personal data | `/estudante` |
 | Grade entry | Docente | Enter avaliação contínua and exam grades for assigned disciplinas, submit the pauta, see what was returned and why | `/docente` |
 | Pauta review | Secretaria Académica | Validate, return with a reason, or publish submitted pautas; every change is audited | `/academico` |
 | Student registration | Secretaria Académica | Register one student or import a CSV spreadsheet; automatic student number, institutional email, turma enrolment and fees; printable registration slip with activation code | `/academico/estudantes` |
+| Receipt check | Anyone, no sign-in | Type the code printed on a receipt to see whether it is genuine and still valid: university, receipt number, date, amount, what was paid and the payer's first name and initials | `/verificar` |
 | Sign-in protection | Everyone | One answer for unknown email, wrong password and unactivated account; an account is locked for 15 minutes after 5 wrong passwords, an address after 20; activation limited to 10 wrong attempts per address | `/entrar`, `/ativar` |
 | Account activation | Students and staff | First access with the code from the slip, BI and student number or email; the person chooses their own password | `/ativar` |
+| Tesouraria | Tesouraria | Find a student, record a payment against a charge and print the numbered receipt; reverse a payment or cancel a charge with a reason; debtors list with a CSV download; daily cash closing by method and by cashier | `/tesouraria` |
 | Fee plans | Secretaria, Tesouraria | Matrícula and monthly propina per course and academic year | `/academico/propinas` |
 | Grading regulation | Secretaria Académica | Scale, pass mark, weights, exam admission and exemption rules, rounding, with live preview | `/academico/regulamento` |
 | Staff accounts | Administrador | Create docentes, Secretaria, Tesouraria and administrators; change role; reissue access; suspend and reactivate | `/admin/utilizadores` |
@@ -23,7 +25,7 @@ Everything is in Portuguese (Angola): amounts in Kwanza (Kz), dates as DD/MM/YYY
 | Activity log | Administrador | Sign-ins, failed attempts (the first of a burst and the lock), account and permission changes, registrations, structure and settings changes, every pauta step | `/admin/actividade` |
 | Payment reminders and late fees | Automatic | Notice N days before each due date; one late fee per late propina, from a start date | Student portal, `/api/tarefas/propinas` |
 
-Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → production guards and sign-in throttling → payments ledger → Tesouraria permissions → Tesouraria operations.
+Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → production guards and sign-in throttling → payments ledger → Tesouraria permissions → Tesouraria operations → Tesouraria screens → public receipt check → browser tests.
 
 The full technical audit, with what is still missing and the plan for the Tesouraria, is in [docs/audit/phase-0-technical-audit.md](docs/audit/phase-0-technical-audit.md).
 
@@ -31,7 +33,7 @@ The full technical audit, with what is still missing and the plan for the Tesour
 
 These parts of the student portal show data from the demo seed, but no staff screen creates or updates it yet:
 
-- **Payments**: there is no Tesouraria screen to record or reverse a payment yet, and no Multicaixa or bank integration. The ledger underneath is ready (see *Payments ledger*); receipts for seeded payments print correctly.
+- **Payments**: the Tesouraria records payments by hand (see *Tesouraria*), but there is no Multicaixa, bank or TPA integration, so nothing arrives on its own: students pay at the Tesouraria or bring the proof of a transfer, and the portal tells them so.
 - **Attendance**: no docente screen to record presenças.
 - **Timetable and exam dates**: no screen to create the horário or schedule frequências and exames.
 - **Document requests**: students can request a document, but no Secretaria screen processes the request or marks it ready.
@@ -60,9 +62,10 @@ The sign-in page has one-click demo accounts:
 | Estudante | `estudante@unipalanca.test` | `/estudante` |
 | Docente | `docente@unipalanca.test` | `/docente` |
 | Área Académica | `academico@unipalanca.test` | `/academico` |
+| Tesouraria | `tesouraria@unipalanca.test` | `/tesouraria` |
 | Administração | `admin@unipalanca.test` | `/admin` |
 
-A Tesouraria account (`tesouraria@unipalanca.test`, lands on `/academico/propinas`) is seeded too, without a button. All demo accounts share the password in `src/db/seed.ts` (`DEMO_PASSWORD`).
+The demo Tesouraria account is the head of the Tesouraria: besides recording payments, it may reverse payments and cancel charges. All demo accounts share the password in `src/db/seed.ts` (`DEMO_PASSWORD`).
 
 To start again from fresh demo data, stop the dev server and run `npm run db:reset`; this deletes everything in `.data/pglite`. A database created before a feature existed gets its new tables and columns automatically, and the demo administrator is added automatically. Demo content added later (fee plans, first-year turmas, the payment reminder and late-fee settings) only arrives with a reset.
 
@@ -71,8 +74,9 @@ To start again from fresh demo data, stop the dev server and run `npm run db:res
 1. **Docente**: open a pauta in *Por lançar*, enter the missing grades, change an existing grade (a reason is required), and submit.
 2. **Área Académica**: the pauta appears in *Por validar*. Return it with a reason, or validate and then publish it.
 3. **Estudante**: published grades appear in *Notas* and *Pautas*. In *Propinas*, a propina that is past its due date has a separate late fee, and one due within 10 days produces a reminder in *Notificações*. This needs fresh demo data, and which months are affected depends on today's date.
-4. **Área Académica → Estudantes**: register a student, print the slip, then sign out and activate the account at `/ativar` with the code. Try *Importar* with the downloadable template.
-5. **Administração**:
+4. **Tesouraria**: search for *Edvânia*, record a payment on her overdue propina and print the receipt; reverse it from the receipt page and see the charge reopen; cancel a future propina with a reason. Then check *Fecho de caixa* (the reversed receipt is listed but not counted) and *Dívidas* with its CSV. Sign in as the student to see the receipt and the notifications.
+5. **Área Académica → Estudantes**: register a student, print the slip, then sign out and activate the account at `/ativar` with the code. Try *Importar* with the downloadable template.
+6. **Administração**:
    - create a staff account, then give a docente the extra permission to validate pautas;
    - limit the Secretaria to *Faculdade de Ciências Económicas e Gestão*, then sign in as Área Académica: no pautas or students appear, and *Regulamento* is gone;
    - suspend an account and try to sign in with it;
@@ -88,7 +92,7 @@ To start again from fresh demo data, stop the dev server and run `npm run db:res
 | `SEED_DEMO` | `false` stops the embedded database from being seeded. |
 | `DEMO_MODE` | `true` makes a production server a demonstration: embedded database with demo data, and the demo accounts on the sign-in page. Never set it on a real university's portal. |
 | `DEFAULT_TENANT_SLUG` | Which university this deployment serves (default `palanca`). |
-| `PUBLIC_URL` | The portal's address, printed on activation slips. Required in production; in development the request's address is used. |
+| `PUBLIC_URL` | The portal's address, printed on activation slips and on receipts (where to check them). Required in production; in development the request's address is used. |
 | `CRON_SECRET` | Enables the daily reminders and late-fee task at `/api/tarefas/propinas`. |
 
 In production, set `DATABASE_URL` and `PUBLIC_URL`; migrations run on start and no demo data is seeded. Without them (and without `DEMO_MODE=true`) the server refuses every request and logs which variable is missing, rather than running on demo data. Schedule a daily call to `/api/tarefas/propinas` with `Authorization: Bearer $CRON_SECRET`.
@@ -97,21 +101,24 @@ Sign-in throttling counts failures per email and per client address. The address
 
 ## Scripts and tests
 
-- `npm test`: 115 tests in 13 files, against an in-memory database seeded with the demo university:
+- `npm test`: 128 tests in 15 files, against an in-memory database seeded with the demo university:
   - grading engine and its examples;
   - registration rules and CSV parsing;
   - the grade workflow, including notifications;
   - registration and activation;
   - administration: staff accounts, permissions, faculty/course scope, suspension, settings, activity log and academic structure;
-  - payment reminders and late fees;
+  - payment reminders and late fees, including after payments and cancellations at the Tesouraria;
   - adding missing demo accounts to an existing demo database;
   - sign-in and activation through the real server actions: identical errors, account and address locks, suspended accounts;
   - the production configuration check;
   - the Tesouraria permissions: role defaults, individual grants, scope;
+  - reading amounts typed in kwanzas (`48 500,00`, `48.500`) and the reference rule per payment method;
+  - the public receipt check: codes however typed, what it shows and hides, reversed receipts, and the per-address limit;
   - Tesouraria operations: recording, reversing and cancelling with their refusals, double submits, two cashiers on one balance, scope, the student account, debtors and the daily closing;
   - the payments ledger: invoice status from payments, reversals, receipt numbering under concurrency, the database's refusals, and late fees on partly paid propinas.
+- `npm run test:e2e`: builds the app and runs the browser tests (`e2e/`, Playwright) against a fresh demo university in `.data/pglite-e2e`, deleted before each run. They sign in as every role, register a student who then activates the account, validate and publish a pauta, and follow a payment from the Tesouraria to the printed receipt, the public check, the student's portal, a reversal and the cash closing. Locally they use the installed Google Chrome; elsewhere run `npx playwright install chromium` once.
 - `npm run typecheck`, `npm run lint`, `npm run build`
-- CI (`.github/workflows/ci.yml`) runs lint, type check, tests, a check that every schema change has a migration, and the build on every pull request and on `main`.
+- CI (`.github/workflows/ci.yml`) runs lint, type check, tests, a check that every schema change has a migration, the build and the browser tests on every pull request and on `main`; when the browser tests fail, their report and traces are kept for a week.
 - `npm run db:generate`: create a migration after editing `src/db/schema.ts`
 - `npm run db:reset`: delete the local embedded database
 
@@ -122,6 +129,8 @@ src/app/estudante     student portal
 src/app/docente       grade entry
 src/app/academico     Secretaria Académica: pautas, students, fee plans, regulation
 src/app/admin         Administração
+src/app/tesouraria    Tesouraria: payments, receipts, debtors, cash closing
+src/app/verificar     public receipt check
 src/app/ativar        account activation
 src/app/actions       server actions (forms)
 src/app/api/tarefas   scheduled tasks
@@ -130,6 +139,7 @@ src/lib/permissions.ts  roles and permissions
 src/lib/grading.ts    grading engine
 src/db                schema, connection, demo seed
 drizzle/              migrations
+e2e/                  browser tests (Playwright)
 ```
 
 ## How it works
@@ -142,7 +152,7 @@ drizzle/              migrations
 
 Every institutional table has a `tenant_id` pointing at `institutions`, and composite indexes start with it. All queries go through the data-access layer in `src/lib/dal/`, which scopes every read and write to the signed-in user's tenant. Each university has its own profile, faculties, departments, courses, calendar (academic years and semesters), grading regulations, fees, administrators and settings (`institutions.settings`).
 
-The deployment currently serves one university, chosen by `DEFAULT_TENANT_SLUG` (default `palanca`). To serve several, resolve the tenant from the request host at sign-in (`src/app/actions/auth.ts`). Adding PostgreSQL Row-Level Security on `tenant_id` is the natural next hardening step.
+The deployment currently serves one university, chosen by `DEFAULT_TENANT_SLUG` (default `palanca`). To serve several, resolve the tenant from the request host in `tenantSlug()` (`src/lib/config.ts`), which sign-in, activation and the receipt check all use. Adding PostgreSQL Row-Level Security on `tenant_id` is the natural next hardening step.
 
 ### Academic structure
 
@@ -201,7 +211,7 @@ The university administrator works at `/admin` (demo account *Administração*).
 
 **Permissions** (`/admin/permissoes`, rules in `src/lib/permissions.ts`): every role carries a fixed set of permissions, and an administrator can grant individual people extra ones, for example letting a head of department validate pautas. Checks are enforced in the data layer, not only by hiding links.
 
-The Tesouraria permissions are ready for the payment screens to come: *registar pagamentos* and *ver relatórios da tesouraria* belong to every Tesouraria account; *anular pagamentos* and *anular cobranças* are granted to individual people (for example the head of the Tesouraria), because a role's defaults can only be added to, never taken away. The administrator holds all of them. All four work inside a faculty or course scope.
+The Tesouraria permissions: *registar pagamentos* and *ver relatórios da tesouraria* belong to every Tesouraria account; *anular pagamentos* and *anular cobranças* are granted to individual people (for example the head of the Tesouraria), because a role's defaults can only be added to, never taken away. The administrator holds all of them. All four work inside a faculty or course scope.
 
 | Permission | Secretaria Académica | Tesouraria | Administrador |
 |---|---|---|---|
@@ -210,6 +220,10 @@ The Tesouraria permissions are ready for the payment screens to come: *registar 
 | Alterar o regulamento de avaliação | ✓ | | ✓ |
 | Registar estudantes | ✓ | | ✓ |
 | Definir planos de propinas | ✓ | ✓ | ✓ |
+| Registar pagamentos | | ✓ | ✓ |
+| Ver relatórios da tesouraria | | ✓ | ✓ |
+| Anular pagamentos | | granted individually | ✓ |
+| Anular cobranças | | granted individually | ✓ |
 | Gerir a estrutura académica | | | ✓ |
 | Alterar os dados da universidade | | | ✓ |
 | Ver o registo de actividade | | | ✓ |
@@ -233,15 +247,33 @@ Groundwork for the Tesouraria (`src/lib/finance.ts`, `src/lib/dal/ledger.ts`, mi
 - **Payments are never deleted.** A mistake is reversed: `status = 'anulada'` with `reversed_at`, `reversed_by` and a reason (the database refuses a reversal without them). Reversed payments still appear in the student's history, struck through, and their receipt says it is not valid; they don't count towards what was paid.
 - **Who and when.** Each payment records `recorded_by` and `recorded_at`. Payments from before the Tesouraria (the demo data) have no `recorded_by`.
 - **Receipt numbers** (`RC-2026/00001`) come from `receipt_counters`, one sequence per university and calendar year in Luanda time, taken inside the payment's transaction, so numbers never repeat and a failed payment leaves no gap.
-- **Verification codes.** Every payment gets a random 16-character code (printed as `3F9A-0C1B-77DE-42B1`), for the public receipt check to come.
+- **Verification codes.** Every payment gets a random 16-character code (printed as `3F9A-0C1B-77DE-42B1`), with the address of the public check (see *Receipt check*).
 - **Duplicates refused by the database.** Invoice references are unique per university, and the same transaction reference can't be entered twice for one payment method unless the first payment was reversed. Amounts must be positive. Bank deposit (*depósito bancário*) is a payment method.
-- **Tesouraria operations** (`src/lib/dal/finance.ts`, no screens yet):
+- **Tesouraria operations** (`src/lib/dal/finance.ts`):
   - `recordPayment` locks the invoice, refuses an amount above what is still owed, a payment on a paid or cancelled charge, a future date or one over a year old, and a missing reference for any method but cash; it takes the next receipt number, recomputes the status, logs `pagamento.registado` and notifies the student. A form submitted twice (same request key) records one payment, and the same bank or Multicaixa reference is refused with the receipt that already has it.
   - `reversePayment` (needs *anular pagamentos* and a reason) keeps the payment, reopens the charge, logs and notifies.
   - `cancelInvoice` (needs *anular cobranças* and a reason) only cancels a charge with no valid payments, and takes its unpaid late fee with it.
-  - Reads: `findStudents` (number, name, BI or email, with what each owes), `getStudentAccount`, `getPaymentForStaff`, `listDebtors`, and `cashSummary` for the daily closing (payments received and reversals made that day, by method and by cashier; a cashier without the reports permission sees only their own).
+  - Reads: `findStudents` (number, name, BI or email, with what each owes), `getStudentAccount`, `getPaymentForStaff`, `listDebtors`, and `cashSummary` for the daily closing (every receipt issued that day, the valid ones totalled by method and by cashier, and the reversals made that day; a cashier without the reports permission sees only their own).
   - Everything is limited to the person's faculty or course scope; payment events have their own *Tesouraria* filter in the activity log.
 - **Existing data.** The migration recalculates every invoice's status from its payments, gives each payment a code, continues each year's receipt numbering after the highest existing number, and gives any duplicate reference a `-2` suffix.
+
+### Tesouraria
+
+The cashier's area (`/tesouraria`, on top of the operations above). A Tesouraria account lands here; the administrator reaches it from the area switcher.
+
+- **Contas**: search by student number, name, BI or email. A student's account shows what is open, overdue and paid, every charge with its status, and every payment, reversed ones struck through.
+- **Registar pagamento**: pick the charge (the amount fills in with what is still owed; less is recorded as a partial payment), the method, the transaction reference (not asked for cash) and the date. The form carries a request key, so a double click records one payment. It ends on the printable receipt, which carries the verification code and who recorded it.
+- **Anular**: a payment is reversed from its receipt page and a charge without payments is cancelled from the account, each with a reason and only with the matching permission.
+- **Fecho de caixa** (`/tesouraria/caixa`): one day at a time. Every receipt issued that day is listed by number, reversed ones marked and left out of the totals; totals by method and by cashier, cash on its own to count against the till, and the reversals made that day. Printable. With the reports permission, any cashier's day; without it, only one's own.
+- **Dívidas** (`/tesouraria/dividas`): students with charges past their due date, largest debt first, with a CSV download for Excel or LibreOffice (semicolons, comma decimals, formulas neutralised).
+
+### Receipt check
+
+`/verificar` is public: whoever is handed a receipt (an employer, a scholarship office, a parent) types the code printed at its foot and sees what the university has on record, to compare with the paper (`src/lib/dal/verification.ts`).
+
+- **What it shows**: valid or reversed (with the date, never the reason), the university and its NIF, receipt number, payment date and time, what was paid, the amount, and the payer's first name and initials (*Edvânia M. S.*). Never the student number, BI, course or full name.
+- **Codes however typed**: lower case, spaces or no dashes all work; the result page's address carries the tidy code, so a receipt link can be shared. That page is kept out of search engines and sends no referrer.
+- **Rate limit**: 20 well-formed but unknown codes from one address within 15 minutes block that address for 15 minutes, real codes included (same `auth_attempts` table and hashing as sign-in). Malformed codes and successful checks cost nothing. Codes are 64 random bits, so the limit stops scripted probing rather than guessing.
 
 ### Payment reminders and late fees
 
@@ -249,5 +281,6 @@ Set in *Definições → Propinas* (`src/lib/dal/fees.ts`):
 
 - **Reminder**: N days before a payment is due, the student gets one notice in the portal with the amount, date and payment reference. 0 turns reminders off.
 - **Late fee (multa)**: when a propina is still unpaid after its due date, a separate *Multa por atraso* charge of X% of what is still owed is added once, with its own reference (`MT` + the propina's reference), and the student is notified. A late fee is never itself fined. Late fees apply only to propinas due on or after the start date the administrator sets, so switching them on never fines old debts all at once; with no start date there are no late fees.
+- **What counts as paid**: only charges still open (*pendente* or *parcial*) are reminded or fined, and only on what valid payments leave owing. A charge paid in full at the Tesouraria, or cancelled, gets neither; a partly paid one is reminded of, and fined on, the rest; a reversed payment reopens its charge to both.
 
 The rules run when a student opens the portal, and for every student from a daily task: call `GET` or `POST /api/tarefas/propinas` with `Authorization: Bearer $CRON_SECRET` from any scheduler (the endpoint is disabled when `CRON_SECRET` is unset). Running it more than once a day, or at the same time as a student's page load, never duplicates a reminder or a fine.

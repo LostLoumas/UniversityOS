@@ -62,7 +62,7 @@ export const ROLE_HINT: Record<Role, string> = {
   student: "Acede ao portal do estudante.",
   lecturer: "Lança as notas das disciplinas que lecciona.",
   academic_admin: "Regista estudantes, valida e publica pautas.",
-  finance: "Gere os planos de propinas.",
+  finance: "Recebe pagamentos, emite recibos e gere os planos de propinas.",
   institution_admin: "Controla utilizadores, permissões, estrutura e definições.",
 };
 
@@ -152,7 +152,7 @@ export function homeFor(subject: PermissionSubject): string {
     case "institution_admin":
       return "/admin";
     case "finance":
-      return "/academico/propinas";
+      return tesourariaHomeFor(subject) ?? "/academico/propinas";
     case "academic_admin":
       return "/academico";
   }
@@ -164,6 +164,13 @@ export function academicHomeFor(subject: PermissionSubject): string | null {
   if (can(subject, "estudantes.registar")) return "/academico/estudantes";
   if (can(subject, "propinas.editar")) return "/academico/propinas";
   if (can(subject, "regulamento.editar")) return "/academico/regulamento";
+  return null;
+}
+
+/** The first page of the Tesouraria this user may open. */
+export function tesourariaHomeFor(subject: PermissionSubject): string | null {
+  if (canAny(subject, ["pagamentos.registar", "pagamentos.anular", "facturas.anular"])) return "/tesouraria";
+  if (can(subject, "tesouraria.relatorios")) return "/tesouraria/dividas";
   return null;
 }
 

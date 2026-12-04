@@ -790,7 +790,15 @@ export async function listActivity(
           .limit(limit + 1);
 
   const hrefFor = (type: string | null, id: string | null) =>
-    !id ? null : type === "utilizador" ? `/admin/utilizadores/${id}` : type === "estudante" ? `/academico/estudantes/${id}` : null;
+    !id
+      ? null
+      : type === "utilizador"
+        ? `/admin/utilizadores/${id}`
+        : type === "estudante"
+          ? `/academico/estudantes/${id}`
+          : type === "pagamento"
+            ? `/tesouraria/recibos/${id}`
+            : null;
 
   const entries: ActivityEntry[] = [
     ...general.map((g) => ({

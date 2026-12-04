@@ -4,7 +4,7 @@ import { and, count, eq, gt, inArray, lt, max } from "drizzle-orm";
 import { getDb, schema as s } from "@/db";
 
 /**
- * Throttling of failed sign-ins and activations. After `limit` failures for a
+ * Throttling of failed sign-ins, activations and receipt checks. After `limit` failures for a
  * key within the window, that key is refused until the window has passed
  * since its last failure. Keys are stored hashed.
  */
@@ -17,6 +17,8 @@ export const LIMITS = {
   signInIp: 20,
   /** Wrong activation details from one IP address. */
   activationIp: 10,
+  /** Unknown receipt verification codes from one IP address. */
+  verifyIp: 20,
 } as const;
 
 export type ThrottleKey = { hash: string; limit: number };

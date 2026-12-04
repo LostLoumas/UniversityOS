@@ -3,12 +3,12 @@ import { Suspense, type ReactNode } from "react";
 import { LogOut } from "lucide-react";
 import { logoutAction } from "@/app/actions/auth";
 import { getViewer } from "@/lib/auth";
-import { academicHomeFor, adminHomeFor, canAny, type Permission } from "@/lib/permissions";
+import { academicHomeFor, adminHomeFor, canAny, tesourariaHomeFor, type Permission } from "@/lib/permissions";
 import { scopeName } from "@/lib/dal/scope";
 import { StaffNavLinksLive } from "./staff-nav-links";
 
 export type StaffLink = { href: string; label: string; exact?: boolean; also?: string; perms?: Permission[] };
-type AreaKey = "docente" | "academico" | "admin";
+type AreaKey = "docente" | "academico" | "tesouraria" | "admin";
 
 async function Who() {
   const v = await getViewer();
@@ -39,6 +39,7 @@ async function AreaSwitcher({ current }: { current: AreaKey }) {
   const areas: { key: AreaKey; label: string; href: string | null }[] = [
     { key: "docente", label: "Docência", href: v.role === "lecturer" ? "/docente" : null },
     { key: "academico", label: "Área Académica", href: academicHomeFor(v) },
+    { key: "tesouraria", label: "Tesouraria", href: tesourariaHomeFor(v) },
     { key: "admin", label: "Administração", href: adminHomeFor(v) },
   ];
   const others = areas.filter((a) => a.key !== current && a.href);

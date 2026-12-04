@@ -94,8 +94,10 @@ async function newCharge(amountCents = 48_500_00, extra: Partial<typeof schema.i
 
 beforeAll(async () => {
   const db = await getDb();
-  cashier = await viewerFor("tesouraria@unipalanca.test");
-  head = { ...cashier, grants: ["pagamentos.anular", "facturas.anular"] };
+  // The demo Tesouraria account is the head of the Tesouraria; a cashier has the role's defaults only.
+  head = await viewerFor("tesouraria@unipalanca.test");
+  expect(head.grants).toEqual(expect.arrayContaining(["pagamentos.anular", "facturas.anular"]));
+  cashier = { ...head, grants: [] };
   secretaria = await viewerFor("academico@unipalanca.test");
   const [me] = await db.select().from(schema.users).where(eq(schema.users.email, "estudante@unipalanca.test"));
   studentUserId = me.id;
@@ -314,6 +316,9 @@ describe("what the Tesouraria sees", () => {
     expect(day.received.every((r) => r.recordedBy === cashier.userId)).toBe(true);
     expect(day.totalCents).toBe(day.byMethod.reduce((sum, m) => sum + m.amountCents, 0));
     expect(day.reversed.length).toBeGreaterThan(0);
+    // The list keeps reversed receipts, so the numbering shows no gaps; the totals leave them out.
+    expect(day.issued.some((r) => r.reversedAt)).toBe(true);
+    expect(day.received).toEqual(day.issued.filter((r) => r.reversedAt === null));
 
     // Someone else's payment today, by the administrator.
     const admin = await viewerFor("admin@unipalanca.test");
@@ -333,7 +338,7 @@ describe("what the Tesouraria sees", () => {
 
   it("numbers today's receipts in this year's sequence", async () => {
     const day = await cashSummary(cashier, { day: TODAY }, NOW);
-    const numbers = day.received.map((r) => r.receiptNumber);
+    const numbers = day.issued.map((r) => r.receiptNumber);
     expect(new Set(numbers).size).toBe(numbers.length);
     expect(numbers.every((n) => n.startsWith("RC-2026/"))).toBe(true);
     expect(formatReceiptNumber(2026, 1)).toBe("RC-2026/00001");

@@ -18,8 +18,7 @@ import {
   type RegisteredStudent,
 } from "@/lib/dal/registration";
 import { STUDENT_COLUMNS, validateStudentRow, type FieldErrors, type StudentRowInput } from "@/lib/registration";
-
-const TENANT_SLUG = process.env.DEFAULT_TENANT_SLUG ?? "palanca";
+import { tenantSlug } from "@/lib/config";
 
 /** What a printed slip needs. Lives only in the action's response, never in a URL. */
 export type Slip = Omit<RegisteredStudent, "activationExpiresAt" | "studentId"> & {
@@ -191,7 +190,7 @@ export async function activateAccountAction(_: ActivateState, form: FormData): P
       biNumber: input.biNumber,
     };
   }
-  const result = await activateAccount(TENANT_SLUG, input);
+  const result = await activateAccount(tenantSlug(), input);
   if (!result.ok) {
     if (result.guess) await recordFailure(keys);
     return { error: result.error, identifier: input.identifier, biNumber: input.biNumber };

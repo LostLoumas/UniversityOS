@@ -7,14 +7,8 @@ import * as s from "./schema";
 import { hashPassword } from "@/lib/password";
 import { formatReceiptNumber } from "@/lib/finance";
 import { computeOutcome, DEFAULT_RULES } from "@/lib/grading";
-
-export const DEMO_PASSWORD = "palanca2026";
-export const DEMO_ACCOUNTS = [
-  { email: "estudante@unipalanca.test", label: "Estudante", name: "Edvânia Sebastião" },
-  { email: "docente@unipalanca.test", label: "Docente", name: "Prof. Mateus Kiala" },
-  { email: "academico@unipalanca.test", label: "Área Académica", name: "Dra. Teresa Neto" },
-  { email: "admin@unipalanca.test", label: "Administração", name: "Eng. Domingos Ndala" },
-] as const;
+import { DEMO_ACCOUNTS, DEMO_PASSWORD } from "./demo-accounts";
+export { DEMO_ACCOUNTS, DEMO_PASSWORD };
 
 /**
  * Demo staff added after the first release. A demo database created before
@@ -181,7 +175,8 @@ export async function seed(db: DB) {
       { tenantId, email: "isabel.cassoma@unipalanca.test", fullName: "Isabel Cassoma", role: "lecturer", phone: "+244923100201", passwordHash: password },
       { tenantId, email: "joaquim.lutonda@unipalanca.test", fullName: "Joaquim Lutonda", role: "lecturer", phone: "+244923100202", passwordHash: password },
       { tenantId, email: "academico@unipalanca.test", fullName: "Teresa Neto", role: "academic_admin", phone: "+244923100300", passwordHash: password },
-      { tenantId, email: "tesouraria@unipalanca.test", fullName: "Nelson Capita", role: "finance", phone: "+244923100400", passwordHash: password },
+      // Head of the Tesouraria: may also reverse payments and cancel charges.
+      { tenantId, email: "tesouraria@unipalanca.test", fullName: "Nelson Capita", role: "finance", phone: "+244923100400", passwordHash: password, grants: ["pagamentos.anular", "facturas.anular"] },
       { tenantId, email: "admin@unipalanca.test", fullName: "Domingos Ndala", role: "institution_admin", phone: "+244923100500", passwordHash: password, biNumber: "001234567LA039" },
     ])
     .returning();

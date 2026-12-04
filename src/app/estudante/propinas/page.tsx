@@ -3,7 +3,7 @@ import { CircleAlert, Receipt } from "lucide-react";
 import { requireRole } from "@/lib/auth";
 import { getFinance } from "@/lib/dal/student";
 import { Card, CardHeader, EmptyState, PageHeader, Pill, Segmented, Stat } from "@/components/ui";
-import { formatDate, formatKz, PAYMENT_METHOD_LABEL } from "@/lib/locale";
+import { formatDate, formatKz, formatPhone, PAYMENT_METHOD_LABEL } from "@/lib/locale";
 
 export const metadata = { title: "Propinas" };
 
@@ -23,7 +23,7 @@ export default async function PropinasPage({ searchParams }: PageProps<"/estudan
       <PageHeader
         eyebrow="Conta corrente"
         title="Propinas"
-        description="Valores em kwanzas (Kz). Pague por Multicaixa Express ou por referência."
+        description="Valores em kwanzas (Kz). Paga-se na Tesouraria, com a referência de cada prestação."
       />
 
       <Card className="mb-4 grid grid-cols-2 gap-5 p-5 md:grid-cols-4 md:p-6">
@@ -37,7 +37,7 @@ export default async function PropinasPage({ searchParams }: PageProps<"/estudan
           value={f.nextDue ? formatDate(f.nextDue.dueDate) : "—"}
           hint={f.nextDue?.description}
         />
-        <Stat label="Total pago" value={formatKz(f.paidTotal)} hint={`${f.payments.filter((p) => p.payment.status === "valida").length} pagamentos`} />
+        <Stat label="Total pago" value={formatKz(f.paidTotal)} hint={paymentCount(f.payments.filter((p) => p.payment.status === "valida").length)} />
       </Card>
 
       {f.overdueTotal > 0 && (
@@ -53,33 +53,36 @@ export default async function PropinasPage({ searchParams }: PageProps<"/estudan
       <Segmented items={VIEWS} active={view} />
 
       {view === "pagar" ? (
-        <Card>
-          <CardHeader title="Prestações em aberto" />
-          {f.open.length === 0 ? (
-            <EmptyState title="Tudo pago">Não tem valores em dívida.</EmptyState>
-          ) : (
-            <ul className="divide-y divide-line">
-              {f.open.map((i) => (
-                <li key={i.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4">
-                  <div className="min-w-0 flex-1">
-                    <p className="font-medium">{i.description}</p>
-                    <p className="text-[12px] text-ink-3">
-                      Referência <span className="font-mono">{i.reference}</span> · vence a {formatDate(i.dueDate)}
-                    </p>
-                  </div>
-                  {i.overdue ? (
-                    <Pill t="fail">Em atraso há {Math.abs(i.daysToDue)} dias</Pill>
-                  ) : i.daysToDue <= 7 ? (
-                    <Pill t="warn">{i.daysToDue === 0 ? "Vence hoje" : `Vence em ${i.daysToDue} dias`}</Pill>
-                  ) : (
-                    <Pill>Por pagar</Pill>
-                  )}
-                  <span className="w-36 text-right text-[16px] font-semibold tabular">{formatKz(i.outstanding)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
+        <>
+          <Card>
+            <CardHeader title="Prestações em aberto" />
+            {f.open.length === 0 ? (
+              <EmptyState title="Tudo pago">Não tem valores em dívida.</EmptyState>
+            ) : (
+              <ul className="divide-y divide-line">
+                {f.open.map((i) => (
+                  <li key={i.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium">{i.description}</p>
+                      <p className="text-[12px] text-ink-3">
+                        Referência <span className="font-mono">{i.reference}</span> · vence a {formatDate(i.dueDate)}
+                      </p>
+                    </div>
+                    {i.overdue ? (
+                      <Pill t="fail">Em atraso há {Math.abs(i.daysToDue)} dias</Pill>
+                    ) : i.daysToDue <= 7 ? (
+                      <Pill t="warn">{i.daysToDue === 0 ? "Vence hoje" : `Vence em ${i.daysToDue} dias`}</Pill>
+                    ) : (
+                      <Pill>Por pagar</Pill>
+                    )}
+                    <span className="w-36 text-right text-[16px] font-semibold tabular">{formatKz(i.outstanding)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+          {f.open.length > 0 && <HowToPay example={f.open[0].reference} institution={f.institution} />}
+        </>
       ) : (
         <Card>
           <CardHeader title="Histórico de pagamentos" subtitle="Descarregue o recibo de cada pagamento." />
@@ -124,3 +127,46 @@ export default async function PropinasPage({ searchParams }: PageProps<"/estudan
     </>
   );
 }
+
+/** What is true today: the Tesouraria records every payment by hand. */
+function HowToPay({
+  example,
+  institution,
+}: {
+  example: string;
+  institution: { phone: string | null; address: string | null; municipality: string | null } | undefined;
+}) {
+  const { address, municipality } = institution ?? {};
+  const where = municipality && !address?.includes(municipality) ? [address, municipality].filter(Boolean).join(", ") : (address ?? "");
+  return (
+    <Card className="mt-4">
+      <CardHeader title="Como pagar" subtitle="Todos os pagamentos passam pela Tesouraria da universidade." />
+      <dl className="grid gap-x-6 gap-y-4 px-5 pb-5 text-[14px] md:grid-cols-2">
+        <div>
+          <dt className="font-semibold">Na Tesouraria</dt>
+          <dd className="mt-0.5 text-ink-2">Em numerário ou com cartão Multicaixa (TPA). Recebe o recibo na hora.</dd>
+        </div>
+        <div>
+          <dt className="font-semibold">Por transferência, depósito ou Multicaixa Express</dt>
+          <dd className="mt-0.5 text-ink-2">
+            Para a conta da universidade (peça os dados na Tesouraria). Depois entregue o comprovativo na Tesouraria.
+          </dd>
+        </div>
+        <div className="md:col-span-2">
+          <dt className="font-semibold">Indique sempre a referência</dt>
+          <dd className="mt-0.5 text-ink-2">
+            A de cada prestação está na lista acima, por exemplo <span className="font-mono text-ink">{example}</span>. Assim o pagamento
+            é lançado na prestação certa.
+          </dd>
+        </div>
+      </dl>
+      <p className="border-t border-line px-5 py-4 text-[13px] text-ink-3">
+        O pagamento aparece em <i>Pagamentos</i>, com o recibo, quando a Tesouraria o registar.
+        {where && <> Tesouraria: {where}.</>}
+        {institution?.phone && <> Telefone {formatPhone(institution.phone)}.</>}
+      </p>
+    </Card>
+  );
+}
+
+const paymentCount = (n: number) => `${n} ${n === 1 ? "pagamento" : "pagamentos"}`;
