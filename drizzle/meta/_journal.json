@@ -36,6 +36,13 @@
       "when": 1796342812145,
       "tag": "0004_auth_throttling",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796343409383,
+      "tag": "0005_payments_ledger",
+      "breakpoints": true
     }
   ]
 }

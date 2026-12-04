@@ -23,7 +23,7 @@ Everything is in Portuguese (Angola): amounts in Kwanza (Kz), dates as DD/MM/YYY
 | Activity log | Administrador | Sign-ins, failed attempts (the first of a burst and the lock), account and permission changes, registrations, structure and settings changes, every pauta step | `/admin/actividade` |
 | Payment reminders and late fees | Automatic | Notice N days before each due date; one late fee per late propina, from a start date | Student portal, `/api/tarefas/propinas` |
 
-Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → production guards and sign-in throttling.
+Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → production guards and sign-in throttling → payments ledger.
 
 The full technical audit, with what is still missing and the plan for the Tesouraria, is in [docs/audit/phase-0-technical-audit.md](docs/audit/phase-0-technical-audit.md).
 
@@ -31,7 +31,7 @@ The full technical audit, with what is still missing and the plan for the Tesour
 
 These parts of the student portal show data from the demo seed, but no staff screen creates or updates it yet:
 
-- **Payments**: there is no Tesouraria screen to record a payment and no Multicaixa or bank integration, so propinas only change to *paga* in the seed. Receipts for seeded payments print correctly.
+- **Payments**: there is no Tesouraria screen to record or reverse a payment yet, and no Multicaixa or bank integration. The ledger underneath is ready (see *Payments ledger*); receipts for seeded payments print correctly.
 - **Attendance**: no docente screen to record presenças.
 - **Timetable and exam dates**: no screen to create the horário or schedule frequências and exames.
 - **Document requests**: students can request a document, but no Secretaria screen processes the request or marks it ready.
@@ -97,7 +97,7 @@ Sign-in throttling counts failures per email and per client address. The address
 
 ## Scripts and tests
 
-- `npm test`: 78 tests in 10 files, against an in-memory database seeded with the demo university:
+- `npm test`: 93 tests in 11 files, against an in-memory database seeded with the demo university:
   - grading engine and its examples;
   - registration rules and CSV parsing;
   - the grade workflow, including notifications;
@@ -106,7 +106,8 @@ Sign-in throttling counts failures per email and per client address. The address
   - payment reminders and late fees;
   - adding missing demo accounts to an existing demo database;
   - sign-in and activation through the real server actions: identical errors, account and address locks, suspended accounts;
-  - the production configuration check.
+  - the production configuration check;
+  - the payments ledger: invoice status from payments, reversals, receipt numbering under concurrency, the database's refusals, and late fees on partly paid propinas.
 - `npm run typecheck`, `npm run lint`, `npm run build`
 - CI (`.github/workflows/ci.yml`) runs lint, type check, tests, a check that every schema change has a migration, and the build on every pull request and on `main`.
 - `npm run db:generate`: create a migration after editing `src/db/schema.ts`
@@ -219,6 +220,18 @@ Docentes and students have no permissions beyond their own portal: a docente edi
 **Academic structure** (`/admin/estrutura`): faculties, departments and courses; each course's plano curricular by year and semester; the calendar (academic years, semesters, and which semester is current); and turmas. *Abrir disciplinas do plano* on a turma creates its offerings for the year's disciplinas, each with its pauta, and enrols the turma's students; running it again only adds what is missing. A docente is then assigned to each disciplina and is notified. Anything already in use (a course with students, a turma with disciplinas) can't be removed.
 
 **Activity log** (`/admin/actividade`): sign-ins and failed sign-in attempts, account activation, account and permission changes, student registration, structure and settings changes, and every pauta transition, newest first and filterable by kind. General events are stored in `audit_log`; pauta events come from `grade_audit_log` (first-time grade entry is left out of the general view).
+
+### Payments ledger
+
+Groundwork for the Tesouraria (`src/lib/finance.ts`, `src/lib/dal/ledger.ts`, migration `0005_payments_ledger`):
+
+- **One source of truth.** An invoice's status (*pendente*, *parcial*, *paga*) is derived from its valid payments by `recomputeInvoiceStatus`, called in the same transaction as every payment or reversal. An invoice is never *paga* without payments that cover it. Only *anulada* is set by hand, and the database requires a cancellation date with it (`cancelled_at`, `cancelled_by`, `cancellation_reason`).
+- **Payments are never deleted.** A mistake is reversed: `status = 'anulada'` with `reversed_at`, `reversed_by` and a reason (the database refuses a reversal without them). Reversed payments still appear in the student's history, struck through, and their receipt says it is not valid; they don't count towards what was paid.
+- **Who and when.** Each payment records `recorded_by` and `recorded_at`. Payments from before the Tesouraria (the demo data) have no `recorded_by`.
+- **Receipt numbers** (`RC-2026/00001`) come from `receipt_counters`, one sequence per university and calendar year in Luanda time, taken inside the payment's transaction, so numbers never repeat and a failed payment leaves no gap.
+- **Verification codes.** Every payment gets a random 16-character code (printed as `3F9A-0C1B-77DE-42B1`), for the public receipt check to come.
+- **Duplicates refused by the database.** Invoice references are unique per university, and the same transaction reference can't be entered twice for one payment method unless the first payment was reversed. Amounts must be positive. Bank deposit (*depósito bancário*) is a payment method.
+- **Existing data.** The migration recalculates every invoice's status from its payments, gives each payment a code, continues each year's receipt numbering after the highest existing number, and gives any duplicate reference a `-2` suffix.
 
 ### Payment reminders and late fees
 

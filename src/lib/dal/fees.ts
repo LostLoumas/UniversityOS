@@ -41,7 +41,9 @@ export async function applyFeeRules(tenantId: string, opts: Options = {}, conn?:
   const today = opts.today ?? todayInLuanda();
   const { paymentReminderDays: days, lateFeePercent: percent, lateFeeFrom } = inst.settings;
 
-  const paid = sql<number>`coalesce((select sum(p.amount_cents) from payments p where p.invoice_id = ${s.invoices.id}), 0)::bigint`.mapWith(Number);
+  // "invoices"."id" spelled out: Drizzle writes a bare "id" here, which inside
+  // the subquery would mean the payment's own id and count nothing as paid.
+  const paid = sql<number>`coalesce((select sum(p.amount_cents) from payments p where p.invoice_id = "invoices"."id" and p.status = 'valida'), 0)::bigint`.mapWith(Number);
   const base = [
     eq(s.invoices.tenantId, tenantId),
     inArray(s.invoices.status, [...OPEN]),

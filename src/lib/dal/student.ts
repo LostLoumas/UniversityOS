@@ -444,7 +444,8 @@ export async function getFinance(viewer: Viewer) {
       paidCents: sql<number>`coalesce(sum(${s.payments.amountCents}), 0)::bigint`.mapWith(Number),
     })
     .from(s.invoices)
-    .leftJoin(s.payments, eq(s.payments.invoiceId, s.invoices.id))
+    // Reversed payments don't count towards what has been paid.
+    .leftJoin(s.payments, and(eq(s.payments.invoiceId, s.invoices.id), eq(s.payments.status, "valida")))
     .where(and(eq(s.invoices.tenantId, viewer.tenantId), eq(s.invoices.studentId, studentId)))
     .groupBy(s.invoices.id)
     .orderBy(asc(s.invoices.dueDate));
@@ -473,7 +474,7 @@ export async function getFinance(viewer: Viewer) {
     outstandingTotal: open.reduce((sum, i) => sum + i.outstanding, 0),
     overdueTotal: open.filter((i) => i.overdue).reduce((sum, i) => sum + i.outstanding, 0),
     nextDue: open.find((i) => !i.overdue) ?? null,
-    paidTotal: payments.reduce((sum, p) => sum + p.payment.amountCents, 0),
+    paidTotal: payments.filter((p) => p.payment.status === "valida").reduce((sum, p) => sum + p.payment.amountCents, 0),
   };
 }
 

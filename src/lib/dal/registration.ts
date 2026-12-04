@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, ilike, inArray, isNull, like, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, like, ne, or, sql } from "drizzle-orm";
 import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { hashPassword } from "@/lib/password";
@@ -673,7 +673,7 @@ export async function getStudentForSecretaria(viewer: Viewer, studentId: string)
       total: sql<number>`coalesce(sum(${s.invoices.amountCents}), 0)::bigint`.mapWith(Number),
     })
     .from(s.invoices)
-    .where(and(eq(s.invoices.tenantId, viewer.tenantId), eq(s.invoices.studentId, studentId)));
+    .where(and(eq(s.invoices.tenantId, viewer.tenantId), eq(s.invoices.studentId, studentId), ne(s.invoices.status, "anulada")));
 
   const [registrar] = row.student.registeredBy
     ? await db.select({ name: s.users.fullName }).from(s.users).where(eq(s.users.id, row.student.registeredBy))

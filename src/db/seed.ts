@@ -5,6 +5,7 @@
 import type { DB } from "./index";
 import * as s from "./schema";
 import { hashPassword } from "@/lib/password";
+import { formatReceiptNumber } from "@/lib/finance";
 import { computeOutcome, DEFAULT_RULES } from "@/lib/grading";
 
 export const DEMO_PASSWORD = "palanca2026";
@@ -482,6 +483,7 @@ export async function seed(db: DB) {
     ["2026-12", "Dezembro"], ["2027-01", "Janeiro"],
   ] as const;
   let receipt = 1040;
+  const lastReceipt = new Map<number, number>(); // year → highest receipt number used
   for (const [i, st] of students.entries()) {
     const invoiceValues: (typeof s.invoices.$inferInsert)[] = [
       { tenantId, studentId: st.id, academicYearId: ay25.id, kind: "matricula", description: "Matrícula 2025/2026", reference: `M25${String(i).padStart(4, "0")}`, amountCents: 35_000_00, dueDate: "2025-09-30", status: "paga" },
@@ -502,18 +504,29 @@ export async function seed(db: DB) {
     const methods = ["multicaixa_express", "referencia_multicaixa", "transferencia", "tpa"] as const;
     const paymentRows = invoices
       .filter((inv) => inv.status === "paga")
-      .map((inv, j) => ({
-        tenantId,
-        studentId: st.id,
-        invoiceId: inv.id,
-        amountCents: inv.amountCents,
-        method: methods[(i + j) % methods.length],
-        transactionRef: `TX${inv.reference}`,
-        receiptNumber: `RC-${inv.dueDate.slice(0, 4)}/${String(receipt++).padStart(5, "0")}`,
-        paidAt: new Date(`${inv.dueDate}T${String(9 + (j % 8)).padStart(2, "0")}:15:00+01:00`),
-      }));
+      .map((inv, j) => {
+        const year = Number(inv.dueDate.slice(0, 4));
+        const n = receipt++;
+        lastReceipt.set(year, Math.max(lastReceipt.get(year) ?? 0, n));
+        const paidAt = new Date(`${inv.dueDate}T${String(9 + (j % 8)).padStart(2, "0")}:15:00+01:00`);
+        return {
+          tenantId,
+          studentId: st.id,
+          invoiceId: inv.id,
+          amountCents: inv.amountCents,
+          method: methods[(i + j) % methods.length],
+          transactionRef: `TX${inv.reference}`,
+          receiptNumber: formatReceiptNumber(year, n),
+          paidAt,
+          recordedAt: paidAt,
+        };
+      });
     await db.insert(s.payments).values(paymentRows);
   }
+  // New receipts continue each year's numbering.
+  await db
+    .insert(s.receiptCounters)
+    .values([...lastReceipt].map(([year, lastValue]) => ({ tenantId, year, lastValue })));
 
   /* Notifications & documents for the demo student */
   const meUser = studentUsers[0];

@@ -212,6 +212,7 @@ export const PAYMENT_METHOD_LABEL = {
   transferencia: "Transferência bancária",
   tpa: "TPA",
   numerario: "Numerário",
+  deposito: "Depósito bancário",
 } as const;
 
 export function ordinalYear(n: number) {

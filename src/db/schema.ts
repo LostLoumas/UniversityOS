@@ -20,6 +20,7 @@ import {
   numeric,
   pgEnum,
   pgTable,
+  primaryKey,
   smallint,
   text,
   time,
@@ -107,7 +108,11 @@ export const paymentMethod = pgEnum("payment_method", [
   "transferencia",
   "tpa",
   "numerario",
+  "deposito",
 ]);
+
+/** A payment is never deleted: a mistake is reversed (anulada) with a reason. */
+export const paymentStatus = pgEnum("payment_status", ["valida", "anulada"]);
 
 export const attendanceStatus = pgEnum("attendance_status", [
   "presente",
@@ -623,11 +628,18 @@ export const invoices = pgTable(
     penaltyForId: uuid("penalty_for_id").references((): AnyPgColumn => invoices.id),
     /** When the student was reminded that this payment is due. */
     reminderSentAt: timestamp("reminder_sent_at", { withTimezone: true }),
+    /** Set together with status "anulada": a cancelled charge keeps who cancelled it and why. */
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    cancelledBy: uuid("cancelled_by").references(() => users.id),
+    cancellationReason: text("cancellation_reason"),
     createdAt: createdAt(),
   },
   (t) => [
     index("invoices_tenant_student_idx").on(t.tenantId, t.studentId),
     uniqueIndex("invoices_penalty_for_uq").on(t.penaltyForId),
+    /** A payment reference identifies one charge. */
+    uniqueIndex("invoices_tenant_reference_uq").on(t.tenantId, t.reference),
+    check("invoices_cancellation_complete", sql`(${t.status} = 'anulada') = (${t.cancelledAt} is not null)`),
   ],
 );
 
@@ -646,12 +658,48 @@ export const payments = pgTable(
     method: paymentMethod("method").notNull(),
     transactionRef: text("transaction_ref"),
     receiptNumber: text("receipt_number").notNull(),
+    /** Printed on the receipt so anyone can check it is genuine: 16 hex characters, random. */
+    verificationCode: text("verification_code")
+      .notNull()
+      .default(sql`upper(substr(md5(gen_random_uuid()::text), 1, 16))`),
     paidAt: timestamp("paid_at", { withTimezone: true }).notNull(),
+    status: paymentStatus("status").notNull().default("valida"),
+    /** Who entered the payment; null for payments from before the Tesouraria screens (imported or demo). */
+    recordedBy: uuid("recorded_by").references(() => users.id),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+    reversedAt: timestamp("reversed_at", { withTimezone: true }),
+    reversedBy: uuid("reversed_by").references(() => users.id),
+    reversalReason: text("reversal_reason"),
   },
   (t) => [
     index("payments_tenant_student_idx").on(t.tenantId, t.studentId),
+    index("payments_invoice_idx").on(t.invoiceId),
     uniqueIndex("payments_tenant_receipt_uq").on(t.tenantId, t.receiptNumber),
+    uniqueIndex("payments_verification_uq").on(t.verificationCode),
+    /** The same bank transfer or Multicaixa transaction can't be entered twice (a reversed one can be re-entered). */
+    uniqueIndex("payments_transaction_uq")
+      .on(t.tenantId, t.method, t.transactionRef)
+      .where(sql`${t.status} = 'valida' and ${t.transactionRef} is not null`),
+    check("payments_amount_positive", sql`${t.amountCents} > 0`),
+    check(
+      "payments_reversal_complete",
+      sql`(${t.status} = 'anulada') = (${t.reversedAt} is not null and ${t.reversalReason} is not null)`,
+    ),
   ],
+);
+
+/**
+ * Receipt numbers, per university and calendar year (RC-2026/00001). Taken
+ * inside the payment's transaction, so a failed payment leaves no gap.
+ */
+export const receiptCounters = pgTable(
+  "receipt_counters",
+  {
+    tenantId: tenantId(),
+    year: integer("year").notNull(),
+    lastValue: integer("last_value").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.year] })],
 );
 
 /* ─────────────────── Notifications & documents ─────────────────── */

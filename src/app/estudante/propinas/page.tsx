@@ -37,7 +37,7 @@ export default async function PropinasPage({ searchParams }: PageProps<"/estudan
           value={f.nextDue ? formatDate(f.nextDue.dueDate) : "—"}
           hint={f.nextDue?.description}
         />
-        <Stat label="Total pago" value={formatKz(f.paidTotal)} hint={`${f.payments.length} pagamentos`} />
+        <Stat label="Total pago" value={formatKz(f.paidTotal)} hint={`${f.payments.filter((p) => p.payment.status === "valida").length} pagamentos`} />
       </Card>
 
       {f.overdueTotal > 0 && (
@@ -90,13 +90,24 @@ export default async function PropinasPage({ searchParams }: PageProps<"/estudan
               {f.payments.map(({ payment: p, description }) => (
                 <li key={p.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4">
                   <div className="min-w-0 flex-1">
-                    <p className="font-medium">{description}</p>
+                    <p className="font-medium">
+                      {description}
+                      {p.status === "anulada" && (
+                        <span className="ml-2 align-middle">
+                          <Pill t="fail">Anulado</Pill>
+                        </span>
+                      )}
+                    </p>
                     <p className="text-[12px] text-ink-3">
                       {formatDate(p.paidAt)} · {PAYMENT_METHOD_LABEL[p.method]} ·{" "}
                       <span className="font-mono">{p.receiptNumber}</span>
                     </p>
                   </div>
-                  <span className="text-[15px] font-semibold tabular">{formatKz(p.amountCents)}</span>
+                  <span
+                    className={`text-[15px] font-semibold tabular ${p.status === "anulada" ? "text-ink-3 line-through" : ""}`}
+                  >
+                    {formatKz(p.amountCents)}
+                  </span>
                   <Link
                     href={`/estudante/propinas/recibo/${p.id}`}
                     className="btn btn-quiet h-9 px-3 text-[13px]"

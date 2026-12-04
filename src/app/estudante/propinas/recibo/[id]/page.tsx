@@ -44,6 +44,13 @@ export default async function ReciboPage({ params }: PageProps<"/estudante/propi
           </div>
         </header>
 
+        {payment.status === "anulada" && (
+          <p role="status" className="mt-6 rounded-xl bg-fail-soft px-4 py-3 text-[14px] font-semibold text-fail">
+            Pagamento anulado em {formatDateTime(payment.reversedAt!)}. Este recibo não é válido.
+            {payment.reversalReason && <span className="mt-1 block font-normal">Motivo: {payment.reversalReason}</span>}
+          </p>
+        )}
+
         <dl className="grid grid-cols-2 gap-x-6 gap-y-4 py-6 text-[14px]">
           <Item label="Estudante" value={profile.user.fullName} />
           <Item label="N.º de estudante" value={<span className="font-mono">{profile.studentNumber}</span>} />
