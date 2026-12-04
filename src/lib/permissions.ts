@@ -19,6 +19,16 @@ export const PERMISSIONS = {
   "pautas.validar": { group: "Pautas", label: "Validar e devolver pautas", hint: "Rever as pautas submetidas pelos docentes." },
   "pautas.publicar": { group: "Pautas", label: "Publicar pautas", hint: "Tornar as notas visíveis aos estudantes." },
   "regulamento.editar": { group: "Pautas", label: "Alterar o regulamento de avaliação", hint: "Escala, ponderações e regras de exame." },
+  "presencas.consultar": {
+    group: "Presenças",
+    label: "Consultar presenças",
+    hint: "Ver as presenças de todas as disciplinas, os estudantes perto do limite e exportar relatórios.",
+  },
+  "presencas.gerir": {
+    group: "Presenças",
+    label: "Corrigir presenças e decidir justificações",
+    hint: "Alterar presenças já submetidas, com motivo, e aceitar ou recusar pedidos de justificação de faltas.",
+  },
   "estudantes.registar": { group: "Secretaria", label: "Registar estudantes", hint: "Registo, importação e códigos de acesso de estudantes." },
   "propinas.editar": { group: "Tesouraria", label: "Definir planos de propinas", hint: "Valores de matrícula e propina por curso." },
   "pagamentos.registar": {
@@ -60,8 +70,8 @@ export const ROLE_LABEL: Record<Role, string> = {
 
 export const ROLE_HINT: Record<Role, string> = {
   student: "Acede ao portal do estudante.",
-  lecturer: "Lança as notas das disciplinas que lecciona.",
-  academic_admin: "Regista estudantes, valida e publica pautas.",
+  lecturer: "Lança as notas e as presenças das disciplinas que lecciona.",
+  academic_admin: "Regista estudantes, valida e publica pautas, acompanha as presenças.",
   finance: "Recebe pagamentos, emite recibos e gere os planos de propinas.",
   institution_admin: "Controla utilizadores, permissões, estrutura e definições.",
 };
@@ -72,7 +82,15 @@ export type StaffRole = (typeof STAFF_ROLES)[number];
 export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   student: [],
   lecturer: [],
-  academic_admin: ["pautas.validar", "pautas.publicar", "regulamento.editar", "estudantes.registar", "propinas.editar"],
+  academic_admin: [
+    "pautas.validar",
+    "pautas.publicar",
+    "regulamento.editar",
+    "estudantes.registar",
+    "propinas.editar",
+    "presencas.consultar",
+    "presencas.gerir",
+  ],
   // Reversing payments and cancelling charges are granted individually (e.g. to
   // the head of the Tesouraria): role defaults can only be added to, never
   // taken away, so they hold what every cashier needs and nothing more.
@@ -87,6 +105,8 @@ export const GRANTABLE: readonly Permission[] = ALL_PERMISSIONS.filter((p) => p 
 export const SCOPABLE: readonly Permission[] = [
   "pautas.validar",
   "pautas.publicar",
+  "presencas.consultar",
+  "presencas.gerir",
   "estudantes.registar",
   "propinas.editar",
   "pagamentos.registar",
@@ -131,6 +151,8 @@ export function cleanGrants(role: Role, grants: readonly string[]): Permission[]
 export const ACADEMIC_AREA_PERMISSIONS: readonly Permission[] = [
   "pautas.validar",
   "pautas.publicar",
+  "presencas.consultar",
+  "presencas.gerir",
   "regulamento.editar",
   "estudantes.registar",
   "propinas.editar",
@@ -162,6 +184,7 @@ export function homeFor(subject: PermissionSubject): string {
 export function academicHomeFor(subject: PermissionSubject): string | null {
   if (canAny(subject, ["pautas.validar", "pautas.publicar"])) return "/academico";
   if (can(subject, "estudantes.registar")) return "/academico/estudantes";
+  if (canAny(subject, ["presencas.consultar", "presencas.gerir"])) return "/academico/presencas";
   if (can(subject, "propinas.editar")) return "/academico/propinas";
   if (can(subject, "regulamento.editar")) return "/academico/regulamento";
   return null;

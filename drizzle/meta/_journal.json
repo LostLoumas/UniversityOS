@@ -50,6 +50,13 @@
       "when": 1796345624767,
       "tag": "0006_payment_request_key",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796349703876,
+      "tag": "0007_attendance_sessions",
+      "breakpoints": true
     }
   ]
 }

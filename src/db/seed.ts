@@ -63,7 +63,16 @@ export async function seed(db: DB) {
       email: "secretaria@unipalanca.test",
       emailDomain: "unipalanca.test",
       phone: "+244222000000",
-      settings: { pautaVisibility: "numero", paymentReminderDays: 10, lateFeePercent: 10, lateFeeFrom: "2026-10-01" },
+      settings: {
+        pautaVisibility: "numero",
+        paymentReminderDays: 10,
+        lateFeePercent: 10,
+        lateFeeFrom: "2026-10-01",
+        attendanceMinPercent: 75,
+        attendanceWarningPercent: 85,
+        attendanceLatesPerAbsence: 3,
+        attendanceEditDays: 7,
+      },
       province: "Luanda",
       municipality: "Talatona",
       address: "Via S8, Talatona",
@@ -421,7 +430,9 @@ export async function seed(db: DB) {
     [5, "08:00", "09:30", "Sala B-14", "teorica"],
     [5, "09:45", "11:15", "Anfiteatro A", "teorica"],
   ];
-  await db.insert(s.scheduleEntries).values(
+  const timetable = await db
+    .insert(s.scheduleEntries)
+    .values(
     slots.map(([weekday, startsAt, endsAt, room, kind], i) => ({
       tenantId,
       offeringId: current[i % current.length].id,
@@ -431,7 +442,8 @@ export async function seed(db: DB) {
       room,
       kind,
     })),
-  );
+    )
+    .returning();
 
   await db.insert(s.examSessions).values(
     [
@@ -448,26 +460,77 @@ export async function seed(db: DB) {
     })),
   );
 
+  // Eight weeks of submitted roll calls, one lesson a week per discipline (its
+  // first timetable slot). Later lessons are left for the docente to record.
   const attendance: (typeof s.attendanceRecords.$inferInsert)[] = [];
   for (const [i, offering] of current.entries()) {
-    const weekday = slots.find((_, j) => j % current.length === i)![0];
+    const slot = timetable[i];
+    const lecturerUser = staff[lecturers.findIndex((l) => l.id === offering.lecturerId)];
     for (let week = 0; week < 8; week++) {
-      const d = new Date(Date.UTC(2026, 9, 5 + weekday - 1 + week * 7));
+      const d = new Date(Date.UTC(2026, 9, 5 + slot.weekday - 1 + week * 7));
       const date = d.toISOString().slice(0, 10);
+      const ends = new Date(`${date}T${slot.endsAt}+01:00`);
+      const [lesson] = await db
+        .insert(s.attendanceSessions)
+        .values({
+          tenantId,
+          offeringId: offering.id,
+          scheduleEntryId: slot.id,
+          sessionDate: date,
+          startsAt: slot.startsAt,
+          endsAt: slot.endsAt,
+          kind: slot.kind,
+          topic: `Aula ${week + 1}`,
+          status: "submetida",
+          createdBy: lecturerUser.id,
+          createdAt: ends,
+          updatedBy: lecturerUser.id,
+          updatedAt: ends,
+          submittedBy: lecturerUser.id,
+          submittedAt: ends,
+        })
+        .returning();
+      await db.insert(s.attendanceAuditLog).values([
+        { tenantId, sessionId: lesson.id, action: "criacao", actorUserId: lecturerUser.id, createdAt: ends },
+        { tenantId, sessionId: lesson.id, action: "submissao", actorUserId: lecturerUser.id, createdAt: ends },
+      ]);
       for (const st of students) {
         const r = rand();
-        const status = r < 0.86 ? "presente" : r < 0.95 ? "falta" : "justificada";
+        const status = r < 0.82 ? "presente" : r < 0.86 ? "atraso" : r < 0.95 ? "falta" : "justificada";
         attendance.push({
           tenantId,
+          sessionId: lesson.id,
           offeringId: offering.id,
           studentId: st.id,
           sessionDate: date,
           status: st.id === me.id && i === 2 && week % 3 === 0 ? "falta" : status,
+          recordedBy: lecturerUser.id,
+          recordedAt: ends,
+          updatedBy: lecturerUser.id,
+          updatedAt: ends,
         });
       }
     }
   }
-  await db.insert(s.attendanceRecords).values(attendance);
+  const marks = await db.insert(s.attendanceRecords).values(attendance).returning();
+
+  // The demo student has asked for the latest absence in EI203 to be justified.
+  const latestAbsence = marks
+    .filter((m) => m.studentId === me.id && m.offeringId === current[2].id && m.status === "falta")
+    .sort((a, b) => b.sessionDate.localeCompare(a.sessionDate))[0];
+  if (latestAbsence) {
+    await db.insert(s.absenceJustifications).values({
+      tenantId,
+      recordId: latestAbsence.id,
+      studentId: me.id,
+      reason: "Consulta médica no Hospital Josina Machel; levo a declaração à Secretaria.",
+      requestedAt: new Date(`${latestAbsence.sessionDate}T18:00:00+01:00`),
+    });
+  }
+  // Warnings for the demo marks, as a submission would have sent them.
+  const { refreshAlerts } = await import("@/lib/dal/attendance");
+  const { attendancePolicy } = await import("@/lib/attendance");
+  for (const offering of current) await refreshAlerts(db, tenantId, offering.id, attendancePolicy(inst.settings));
 
   /* Finance — propina 48 500 Kz/mês */
   const PROPINA = 48_500_00;

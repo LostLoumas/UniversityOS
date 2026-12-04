@@ -1,76 +1,101 @@
+import Link from "next/link";
+import { ChevronRight } from "lucide-react";
 import { requireRole } from "@/lib/auth";
-import { getAttendanceSummary, getStudentProfile } from "@/lib/dal/student";
-import { Card, EmptyState, PageHeader, Pill } from "@/components/ui";
+import { getMyAttendance } from "@/lib/dal/attendance";
+import { Card, EmptyState, PageHeader } from "@/components/ui";
+import { CountsLine, RateBar, RateFigure, StandingPill } from "@/components/attendance-parts";
+import { formatRate } from "@/lib/attendance";
 
 export const metadata = { title: "Presenças" };
 
-/** Minimum attendance commonly required to sit the exam. */
-const MIN_RATE = 0.75;
-
 export default async function PresencasPage() {
   const viewer = await requireRole("student");
-  const [profile, rows] = await Promise.all([getStudentProfile(viewer), getAttendanceSummary(viewer)]);
-  const totals = rows.reduce(
-    (a, r) => ({ present: a.present + r.presente + r.justificada, total: a.total + r.total, falta: a.falta + r.falta }),
-    { present: 0, total: 0, falta: 0 },
-  );
-  const overall = totals.total ? totals.present / totals.total : 1;
+  const data = await getMyAttendance(viewer);
+  if (!data) return <EmptyState title="Perfil de estudante não encontrado" />;
+  const { policy, rows, overall } = data;
+  const atRisk = rows.filter((r) => r.summary.total > 0 && r.summary.standing !== "regular");
 
   return (
     <>
       <PageHeader
-        eyebrow={profile.period ? `${profile.period.academicYear} · ${profile.period.semester}` : "Presenças"}
+        eyebrow={data.semester ?? "Presenças"}
         title="Presenças"
-        description={`Assiduidade mínima de ${Math.round(MIN_RATE * 100)}% por disciplina para ser admitido(a) a exame.`}
+        description={`Precisa de ${policy.minPercent}% de assiduidade em cada disciplina para ir a exame. Contam as aulas já submetidas pelo docente${
+          policy.latesPerAbsence > 0 ? `; ${policy.latesPerAbsence} atrasos contam como uma falta` : ""
+        }. Faltas justificadas não contam.`}
       />
+
+      {atRisk.length > 0 && (
+        <div role="alert" className="rise mb-4 rounded-[14px] border border-fail/20 bg-fail-soft px-4 py-3 text-[14px] text-fail">
+          {atRisk.map((r) => (
+            <p key={r.offeringId}>
+              <b>{r.discipline}:</b> {formatRate(r.summary.rate)}
+              {r.summary.standing === "limite"
+                ? ` — abaixo do mínimo de ${policy.minPercent}%. Se tem faltas por justificar, peça a justificação.`
+                : ` — perto do mínimo de ${policy.minPercent}%.`}
+            </p>
+          ))}
+        </div>
+      )}
+
       <Card className="mb-4 flex flex-wrap items-center gap-x-10 gap-y-4 px-5 py-5">
         <div>
           <p className="eyebrow">Assiduidade global</p>
-          <p className="mt-1 font-display text-[44px] leading-none tabular">{Math.round(overall * 100)}%</p>
+          <p className="mt-1 font-display text-[44px] leading-none tabular">{formatRate(overall.rate)}</p>
         </div>
-        <div className="text-[14px] text-ink-2">
-          <p>
-            <b className="text-ink tabular">{totals.present}</b> presenças em <b className="text-ink tabular">{totals.total}</b> aulas
+        <dl className="grid grid-cols-2 gap-x-8 gap-y-1 text-[14px] text-ink-2 sm:grid-cols-5">
+          <Figure label="Aulas" value={overall.total} />
+          <Figure label="Presenças" value={overall.presente} />
+          <Figure label="Atrasos" value={overall.atraso} tone={overall.atraso ? "text-warn" : undefined} />
+          <Figure label="Faltas" value={overall.falta} tone={overall.falta ? "text-fail" : undefined} />
+          <Figure label="Justificadas" value={overall.justificada} />
+        </dl>
+        {data.pendingJustifications > 0 && (
+          <p className="text-[13px] text-ink-2">
+            {data.pendingJustifications === 1 ? "1 pedido de justificação em análise." : `${data.pendingJustifications} pedidos de justificação em análise.`}
           </p>
-          <p>
-            <b className="text-fail tabular">{totals.falta}</b> faltas injustificadas
-          </p>
-        </div>
+        )}
       </Card>
 
       <Card>
         {rows.length === 0 ? (
-          <EmptyState title="Sem registos de presença" />
+          <EmptyState title="Sem disciplinas neste semestre" />
         ) : (
           <ul className="divide-y divide-line">
-            {rows.map((r) => {
-              const pct = Math.round(r.rate * 100);
-              const risk = r.rate < MIN_RATE;
-              return (
-                <li key={r.offeringId} className="px-5 py-4">
+            {rows.map((r) => (
+              <li key={r.offeringId}>
+                <Link href={`/estudante/presencas/${r.offeringId}`} className="block px-5 py-4 transition-colors hover:bg-canvas/60">
                   <div className="flex items-center justify-between gap-3">
                     <p className="font-medium">{r.discipline}</p>
                     <span className="flex items-center gap-2">
-                      {risk && <Pill t="fail">Abaixo do mínimo</Pill>}
-                      <span className={`text-[17px] font-semibold tabular ${risk ? "text-fail" : "text-ink"}`}>{pct}%</span>
+                      {r.summary.total > 0 && r.summary.standing !== "regular" && <StandingPill standing={r.summary.standing} />}
+                      <RateFigure rate={r.summary.rate} standing={r.summary.standing} className="text-[17px]" />
+                      <ChevronRight className="size-4 text-ink-3" />
                     </span>
                   </div>
-                  <div className="relative mt-3 h-1.5 rounded-full bg-sunken">
-                    <div
-                      className={`ruler-fill absolute inset-y-0 left-0 rounded-full ${risk ? "bg-fail" : "bg-pass"}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                    <div className="absolute -top-1 h-3.5 w-px bg-ink-2" style={{ left: `${MIN_RATE * 100}%` }} />
+                  <div className="mt-3">
+                    <RateBar rate={r.summary.rate} minPercent={policy.minPercent} warningPercent={policy.warningPercent} />
                   </div>
-                  <p className="mt-2 text-[12px] text-ink-3 tabular">
-                    {r.presente} presenças · {r.falta} faltas · {r.justificada} justificadas · {r.total} aulas
-                  </p>
-                </li>
-              );
-            })}
+                  {r.summary.total === 0 ? (
+                    <p className="mt-2 text-[12px] text-ink-3">Ainda sem aulas submetidas.</p>
+                  ) : (
+                    <CountsLine summary={r.summary} className="mt-2" />
+                  )}
+                </Link>
+              </li>
+            ))}
           </ul>
         )}
       </Card>
     </>
+  );
+}
+
+function Figure({ label, value, tone }: { label: string; value: number; tone?: string }) {
+  return (
+    <div>
+      <dt className="text-[12px] text-ink-3">{label}</dt>
+      <dd className={`font-semibold tabular ${tone ?? "text-ink"}`}>{value}</dd>
+    </div>
   );
 }

@@ -9,7 +9,10 @@ export const instant = false;
 
 export default function LecturerLayout({ children }: LayoutProps<"/docente">) {
   return (
-    <StaffShell area="Docente" areaKey="docente" links={[{ href: "/docente", label: "Pautas" }]}>
+    <StaffShell area="Docente" areaKey="docente" links={[
+        { href: "/docente", label: "Pautas", exact: true, also: "/docente/pautas" },
+        { href: "/docente/presencas", label: "Presenças" },
+      ]}>
       {children}
     </StaffShell>
   );

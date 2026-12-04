@@ -15,6 +15,7 @@ export default function AcademicLayout({ children }: LayoutProps<"/academico">) 
       links={[
         { href: "/academico", label: "Pautas", exact: true, also: "/academico/pautas", perms: ["pautas.validar", "pautas.publicar"] },
         { href: "/academico/estudantes", label: "Estudantes", perms: ["estudantes.registar"] },
+        { href: "/academico/presencas", label: "Presenças", perms: ["presencas.consultar", "presencas.gerir"] },
         { href: "/academico/propinas", label: "Propinas", perms: ["propinas.editar"] },
         { href: "/academico/regulamento", label: "Regulamento", perms: ["regulamento.editar"] },
       ]}

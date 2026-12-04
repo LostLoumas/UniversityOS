@@ -384,44 +384,6 @@ export async function getTimetable(viewer: Viewer) {
     .orderBy(asc(s.scheduleEntries.weekday), asc(s.scheduleEntries.startsAt));
 }
 
-export async function getAttendanceSummary(viewer: Viewer) {
-  const profile = await getStudentProfile(viewer);
-  if (!profile.period) return [];
-  const db = await getDb();
-  const rows = await db
-    .select({
-      offeringId: s.offerings.id,
-      discipline: s.disciplines.name,
-      workloadHours: s.disciplines.workloadHours,
-      status: s.attendanceRecords.status,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(s.attendanceRecords)
-    .innerJoin(s.offerings, eq(s.offerings.id, s.attendanceRecords.offeringId))
-    .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
-    .where(
-      and(
-        eq(s.attendanceRecords.tenantId, viewer.tenantId),
-        eq(s.attendanceRecords.studentId, profile.studentId),
-        eq(s.offerings.semesterId, profile.period.semesterId),
-      ),
-    )
-    .groupBy(s.offerings.id, s.disciplines.name, s.disciplines.workloadHours, s.attendanceRecords.status);
-
-  const map = new Map<string, { discipline: string; presente: number; falta: number; justificada: number }>();
-  for (const r of rows) {
-    const e = map.get(r.offeringId) ?? { discipline: r.discipline, presente: 0, falta: 0, justificada: 0 };
-    e[r.status] = r.count;
-    map.set(r.offeringId, e);
-  }
-  return [...map.entries()]
-    .map(([offeringId, e]) => {
-      const total = e.presente + e.falta + e.justificada;
-      return { offeringId, ...e, total, rate: total ? (e.presente + e.justificada) / total : 1 };
-    })
-    .sort((a, b) => a.discipline.localeCompare(b.discipline, "pt"));
-}
-
 /* ───────────── Finance ───────────── */
 
 /**

@@ -4,6 +4,7 @@ import { saveInstitutionAction } from "@/app/actions/admin";
 import { ActionForm } from "@/components/action-form";
 import { FormField, FormSection } from "@/components/form-field";
 import { PageHeader } from "@/components/ui";
+import { attendancePolicy } from "@/lib/attendance";
 import { PROVINCES } from "@/lib/locale";
 
 export const metadata = { title: "Definições · Administração" };
@@ -20,6 +21,10 @@ const LABELS = {
   paymentReminderDays: "Aviso de pagamento",
   lateFeePercent: "Multa por atraso",
   lateFeeFrom: "Início das multas",
+  attendanceMinPercent: "Assiduidade mínima",
+  attendanceWarningPercent: "Aviso de assiduidade",
+  attendanceLatesPerAbsence: "Atrasos por falta",
+  attendanceEditDays: "Correcção pelo docente",
 };
 
 const VISIBILITY = [
@@ -31,6 +36,7 @@ const VISIBILITY = [
 export default async function SettingsPage() {
   const viewer = await requirePermission("admin.definicoes");
   const inst = await getInstitution(viewer);
+  const attendance = attendancePolicy(inst.settings);
 
   return (
     <>
@@ -136,6 +142,36 @@ export default async function SettingsPage() {
             className="sm:col-span-2"
           >
             <input type="date" name="lateFeeFrom" className="field w-56" defaultValue={inst.settings.lateFeeFrom ?? ""} />
+          </FormField>
+        </FormSection>
+
+        <FormSection
+          title="Presenças"
+          description="Contam só as aulas submetidas pelo docente. Faltas justificadas nunca contam contra o estudante. O estudante é avisado no portal quando desce abaixo do aviso e do mínimo, a partir da 4.ª aula."
+        >
+          <FormField label="Assiduidade mínima" hint="Abaixo disto o estudante perde o direito a exame.">
+            <div className="flex items-center gap-2">
+              <input name="attendanceMinPercent" className="field w-24 tabular" inputMode="numeric" defaultValue={attendance.minPercent} />
+              <span className="text-[14px] text-ink-2">%</span>
+            </div>
+          </FormField>
+          <FormField label="Aviso de assiduidade" hint="Igual ou acima do mínimo: avisa antes de lá chegar.">
+            <div className="flex items-center gap-2">
+              <input name="attendanceWarningPercent" className="field w-24 tabular" inputMode="numeric" defaultValue={attendance.warningPercent} />
+              <span className="text-[14px] text-ink-2">%</span>
+            </div>
+          </FormField>
+          <FormField label="Atrasos por falta" hint="Quantos atrasos contam como uma falta. 0 = atrasos não contam.">
+            <div className="flex items-center gap-2">
+              <input name="attendanceLatesPerAbsence" className="field w-24 tabular" inputMode="numeric" defaultValue={attendance.latesPerAbsence} />
+              <span className="text-[14px] text-ink-2">atrasos = 1 falta</span>
+            </div>
+          </FormField>
+          <FormField label="Correcção pelo docente" hint="Dias, depois de submeter a aula, em que o docente ainda a pode corrigir, com motivo. Depois disso, só a Secretaria.">
+            <div className="flex items-center gap-2">
+              <input name="attendanceEditDays" className="field w-24 tabular" inputMode="numeric" defaultValue={attendance.editDays} />
+              <span className="text-[14px] text-ink-2">dias</span>
+            </div>
           </FormField>
         </FormSection>
       </ActionForm>

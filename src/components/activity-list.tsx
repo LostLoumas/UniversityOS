@@ -7,6 +7,7 @@ const DOT: Record<ActivityEntry["group"], string> = {
   utilizadores: "bg-rio",
   estudantes: "bg-pass",
   pautas: "bg-warn",
+  presencas: "border-2 border-pass bg-surface",
   estrutura: "bg-ink",
   tesouraria: "border-2 border-warn bg-surface",
   definicoes: "bg-fail",

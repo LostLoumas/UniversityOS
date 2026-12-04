@@ -149,6 +149,12 @@ export async function saveInstitutionAction(_: FormState, form: FormData): Promi
       paymentReminderDays: Number(str(form, "paymentReminderDays") || "0"),
       lateFeePercent: Number(str(form, "lateFeePercent").replace(",", ".") || "0"),
       lateFeeFrom: str(form, "lateFeeFrom"),
+      attendance: {
+        minPercent: Number(str(form, "attendanceMinPercent") || "NaN"),
+        warningPercent: Number(str(form, "attendanceWarningPercent") || "NaN"),
+        latesPerAbsence: Number(str(form, "attendanceLatesPerAbsence") || "NaN"),
+        editDays: Number(str(form, "attendanceEditDays") || "NaN"),
+      },
     });
   }, "Definições guardadas.");
   if (result.ok && changed.length === 0) return { ok: "Nada a alterar.", at: Date.now() };

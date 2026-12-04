@@ -28,6 +28,7 @@ export const AUDIT_GROUPS = {
   utilizadores: { label: "Utilizadores", prefixes: ["utilizador.", "acesso."] },
   estudantes: { label: "Estudantes", prefixes: ["estudante."] },
   pautas: { label: "Pautas", prefixes: ["pauta."] },
+  presencas: { label: "Presenças", prefixes: ["presenca."] },
   estrutura: { label: "Estrutura", prefixes: ["estrutura."] },
   tesouraria: { label: "Tesouraria", prefixes: ["pagamento.", "factura."] },
   definicoes: { label: "Definições e regras", prefixes: ["definicoes.", "regulamento.", "propinas."] },

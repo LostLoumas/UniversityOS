@@ -3,6 +3,7 @@ import { and, asc, count, desc, eq, ilike, inArray, isNull, lt, ne, or, sql } fr
 import { getDb, schema, type DB } from "@/db";
 import type { InstitutionSettings } from "@/db/schema";
 import type { Viewer } from "@/lib/auth";
+import { type AttendancePolicy, validateAttendancePolicy } from "@/lib/attendance";
 import { AUDIT_GROUPS, recordAudit, type AuditGroup } from "@/lib/audit";
 import { fold, isValidBI, normalizePhone, PROVINCES } from "@/lib/locale";
 import {
@@ -602,6 +603,8 @@ export type InstitutionInput = {
   lateFeePercent: number;
   /** YYYY-MM-DD, or "" when late fees are off. */
   lateFeeFrom?: string;
+  /** Left out by callers that don't edit the attendance policy. */
+  attendance?: AttendancePolicy;
 };
 
 const FIELD_LABEL: Record<string, string> = {
@@ -619,6 +622,10 @@ const FIELD_LABEL: Record<string, string> = {
   paymentReminderDays: "aviso de pagamento",
   lateFeePercent: "multa por atraso",
   lateFeeFrom: "início das multas",
+  attendanceMinPercent: "assiduidade mínima",
+  attendanceWarningPercent: "aviso de assiduidade",
+  attendanceLatesPerAbsence: "atrasos por falta",
+  attendanceEditDays: "prazo de correcção das presenças",
 };
 
 export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
@@ -646,6 +653,7 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
   else if (input.lateFeePercent > 0 && !lateFeeFrom) {
     errors.lateFeeFrom = "Indique a partir de que prazo se aplicam multas, para não multar dívidas antigas de uma vez.";
   }
+  if (input.attendance) Object.assign(errors, validateAttendancePolicy(input.attendance));
   if (Object.keys(errors).length) throw new AdminError("Corrija os campos assinalados.", errors);
 
   const db = await getDb();
@@ -656,6 +664,12 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
     paymentReminderDays: input.paymentReminderDays,
     lateFeePercent: input.lateFeePercent,
     lateFeeFrom: input.lateFeePercent > 0 ? lateFeeFrom : null,
+    ...(input.attendance && {
+      attendanceMinPercent: input.attendance.minPercent,
+      attendanceWarningPercent: input.attendance.warningPercent,
+      attendanceLatesPerAbsence: input.attendance.latesPerAbsence,
+      attendanceEditDays: input.attendance.editDays,
+    }),
   };
   const next = {
     name: t(input.name),
@@ -673,7 +687,18 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
     ...Object.entries(next)
       .filter(([k, v]) => (before as Record<string, unknown>)[k] !== v)
       .map(([k]) => k),
-    ...(["pautaVisibility", "paymentReminderDays", "lateFeePercent", "lateFeeFrom"] as const).filter(
+    ...(
+      [
+        "pautaVisibility",
+        "paymentReminderDays",
+        "lateFeePercent",
+        "lateFeeFrom",
+        "attendanceMinPercent",
+        "attendanceWarningPercent",
+        "attendanceLatesPerAbsence",
+        "attendanceEditDays",
+      ] as const
+    ).filter(
       (k) => (before.settings[k] ?? null) !== (settings[k] ?? null),
     ),
   ];
@@ -798,7 +823,9 @@ export async function listActivity(
           ? `/academico/estudantes/${id}`
           : type === "pagamento"
             ? `/tesouraria/recibos/${id}`
-            : null;
+            : type === "aula"
+              ? `/academico/presencas/aulas/${id}`
+              : null;
 
   const entries: ActivityEntry[] = [
     ...general.map((g) => ({

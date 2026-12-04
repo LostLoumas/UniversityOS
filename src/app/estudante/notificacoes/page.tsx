@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Bell, FileText, GraduationCap, Wallet } from "lucide-react";
+import { Bell, ClipboardCheck, FileText, GraduationCap, Wallet } from "lucide-react";
 import { requireRole } from "@/lib/auth";
 import { getNotifications } from "@/lib/dal/student";
 import { markAllReadAction } from "@/app/actions/student";
@@ -8,7 +8,7 @@ import { formatDateTime } from "@/lib/locale";
 
 export const metadata = { title: "Notificações" };
 
-const ICON = { notas: GraduationCap, financeiro: Wallet, academico: Bell, documentos: FileText } as const;
+const ICON = { notas: GraduationCap, financeiro: Wallet, academico: Bell, documentos: FileText, presencas: ClipboardCheck } as const;
 
 export default async function NotificacoesPage() {
   const viewer = await requireRole("student");

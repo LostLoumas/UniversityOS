@@ -118,7 +118,14 @@ export const attendanceStatus = pgEnum("attendance_status", [
   "presente",
   "falta",
   "justificada",
+  "atraso",
 ]);
+
+/** A lesson's roll call: kept as a draft until the docente submits it. */
+export const attendanceSessionStatus = pgEnum("attendance_session_status", ["rascunho", "submetida"]);
+
+/** A student's request to have an absence justified, and its review. */
+export const justificationStatus = pgEnum("justification_status", ["pendente", "aceite", "recusada"]);
 
 export const documentStatus = pgEnum("document_status", [
   "solicitado",
@@ -140,6 +147,14 @@ export type InstitutionSettings = {
    * so turning them on never fines old debts retroactively. Null = off.
    */
   lateFeeFrom?: string | null;
+  /** Minimum attendance, in percent, to sit the exam. Missing = 75. */
+  attendanceMinPercent?: number;
+  /** Students below this percentage are warned before they reach the minimum. Missing = 85. */
+  attendanceWarningPercent?: number;
+  /** This many late arrivals count as one absence; 0 = late arrivals never count. Missing = 3. */
+  attendanceLatesPerAbsence?: number;
+  /** Days after submitting a lesson during which its docente may still correct it. Missing = 7. */
+  attendanceEditDays?: number;
 };
 
 export const institutions = pgTable("institutions", {
@@ -589,21 +604,154 @@ export const scheduleEntries = pgTable(
   (t) => [index("schedule_tenant_idx").on(t.tenantId, t.offeringId)],
 );
 
-export const attendanceRecords = pgTable(
-  "attendance_records",
+/**
+ * One lesson (aula) of an offering, with its roll call. A lesson is identified
+ * by its offering, date and start time, so the same lesson can't be entered
+ * twice. Drafts are invisible to students and to the counts.
+ */
+export const attendanceSessions = pgTable(
+  "attendance_sessions",
   {
     id: id(),
     tenantId: tenantId(),
     offeringId: uuid("offering_id")
       .notNull()
       .references(() => offerings.id),
+    /** The timetable slot this lesson was given in, when it was one. */
+    scheduleEntryId: uuid("schedule_entry_id").references(() => scheduleEntries.id),
+    sessionDate: date("session_date").notNull(),
+    startsAt: time("starts_at").notNull(),
+    endsAt: time("ends_at"),
+    kind: text("kind").$type<"teorica" | "pratica">().notNull().default("teorica"),
+    /** Sumário: what the lesson covered. */
+    topic: text("topic"),
+    status: attendanceSessionStatus("status").notNull().default("rascunho"),
+    /** Bumped on every save, so two people editing at once can't overwrite each other. */
+    version: integer("version").notNull().default(1),
+    /** Null only for lessons recorded before this module (imported or demo). */
+    createdBy: uuid("created_by").references(() => users.id),
+    createdAt: createdAt(),
+    updatedBy: uuid("updated_by").references(() => users.id),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    submittedBy: uuid("submitted_by").references(() => users.id),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("attendance_sessions_lesson_uq").on(t.offeringId, t.sessionDate, t.startsAt),
+    // A timetable slot is given once a day, whatever time the docente types.
+    uniqueIndex("attendance_sessions_slot_uq").on(t.scheduleEntryId, t.sessionDate),
+    index("attendance_sessions_tenant_idx").on(t.tenantId, t.offeringId, t.sessionDate),
+    check(
+      "attendance_sessions_submitted_chk",
+      sql`(${t.status} = 'submetida') = (${t.submittedAt} is not null)`,
+    ),
+  ],
+);
+
+export const attendanceRecords = pgTable(
+  "attendance_records",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => attendanceSessions.id),
+    /** Copied from the session, for the per-discipline counts. */
+    offeringId: uuid("offering_id")
+      .notNull()
+      .references(() => offerings.id),
     studentId: uuid("student_id")
       .notNull()
       .references(() => students.id),
+    /** Copied from the session. */
     sessionDate: date("session_date").notNull(),
     status: attendanceStatus("status").notNull(),
+    note: text("note"),
+    recordedBy: uuid("recorded_by").references(() => users.id),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: uuid("updated_by").references(() => users.id),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("attendance_tenant_student_idx").on(t.tenantId, t.studentId)],
+  (t) => [
+    uniqueIndex("attendance_records_session_student_uq").on(t.sessionId, t.studentId),
+    index("attendance_tenant_student_idx").on(t.tenantId, t.studentId),
+    index("attendance_offering_idx").on(t.tenantId, t.offeringId),
+  ],
+);
+
+/** Immutable trail of attendance: lessons created and submitted, and every change after submission. */
+export const attendanceAuditLog = pgTable(
+  "attendance_audit_log",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => attendanceSessions.id),
+    studentId: uuid("student_id").references(() => students.id),
+    action: text("action")
+      .$type<"criacao" | "submissao" | "alteracao" | "justificacao" | "dados_aula">()
+      .notNull(),
+    oldValue: text("old_value"),
+    newValue: text("new_value"),
+    reason: text("reason"),
+    actorUserId: uuid("actor_user_id")
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("attendance_audit_session_idx").on(t.tenantId, t.sessionId),
+    index("attendance_audit_student_idx").on(t.tenantId, t.studentId),
+  ],
+);
+
+/** Pedido de justificação de falta: one absence, the student's reason, and the review. */
+export const absenceJustifications = pgTable(
+  "absence_justifications",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    recordId: uuid("record_id")
+      .notNull()
+      .references(() => attendanceRecords.id),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    reason: text("reason").notNull(),
+    status: justificationStatus("status").notNull().default("pendente"),
+    requestedAt: createdAt(),
+    reviewedBy: uuid("reviewed_by").references(() => users.id),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    reviewNote: text("review_note"),
+  },
+  (t) => [
+    // One open request per absence; a refused one can be followed by a new request.
+    uniqueIndex("absence_justifications_pending_uq").on(t.recordId).where(sql`${t.status} = 'pendente'`),
+    index("absence_justifications_tenant_idx").on(t.tenantId, t.status),
+    check(
+      "absence_justifications_review_chk",
+      sql`(${t.status} = 'pendente') = (${t.reviewedAt} is null)`,
+    ),
+  ],
+);
+
+/** Attendance warnings already sent: each level once per student and discipline. */
+export const attendanceAlerts = pgTable(
+  "attendance_alerts",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    offeringId: uuid("offering_id")
+      .notNull()
+      .references(() => offerings.id),
+    level: text("level").$type<"aviso" | "limite">().notNull(),
+    sentAt: createdAt(),
+  },
+  (t) => [uniqueIndex("attendance_alerts_uq").on(t.studentId, t.offeringId, t.level)],
 );
 
 /* ─────────────────────────── Finance ─────────────────────────── */
@@ -716,7 +864,7 @@ export const notifications = pgTable(
       .notNull()
       .references(() => users.id),
     kind: text("kind")
-      .$type<"notas" | "financeiro" | "academico" | "documentos">()
+      .$type<"notas" | "financeiro" | "academico" | "documentos" | "presencas">()
       .notNull(),
     title: text("title").notNull(),
     body: text("body").notNull(),

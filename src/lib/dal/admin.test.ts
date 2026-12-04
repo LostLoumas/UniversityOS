@@ -3,10 +3,12 @@ import { and, eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { can } from "@/lib/permissions";
+import { attendancePolicy } from "@/lib/attendance";
 import {
   AdminError,
   changeRole,
   createStaffUser,
+  getInstitution,
   getUserDetail,
   issueAccessCode,
   listActivity,
@@ -174,6 +176,17 @@ describe("settings and activity", () => {
     expect(Object.keys(noStart.fieldErrors)).toEqual(["lateFeeFrom"]);
     const changed = await saveInstitution(admin, base);
     expect(changed).toContain("pautaVisibility");
+    expect(await saveInstitution(admin, base)).toEqual([]);
+
+    // The attendance policy, saved with the rest and checked for sense.
+    const attendance = { minPercent: 70, warningPercent: 80, latesPerAbsence: 2, editDays: 3 };
+    const bad = await saveInstitution(admin, { ...base, attendance: { ...attendance, warningPercent: 60 } }).catch((e) => e);
+    expect(Object.keys(bad.fieldErrors)).toEqual(["attendanceWarningPercent"]);
+    expect(await saveInstitution(admin, { ...base, attendance })).toEqual(
+      expect.arrayContaining(["attendanceMinPercent", "attendanceWarningPercent", "attendanceLatesPerAbsence", "attendanceEditDays"]),
+    );
+    expect(attendancePolicy((await getInstitution(admin)).settings)).toEqual(attendance);
+    // Saving without the policy (an older form) leaves it as it was.
     expect(await saveInstitution(admin, base)).toEqual([]);
   });
 
