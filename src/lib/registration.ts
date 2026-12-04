@@ -81,10 +81,34 @@ export function tidyName(name: string) {
     .join(" ");
 }
 
-export function validateStudentRow(
+/** The personal data of a student: who they are and how to reach them. */
+export type PersonalData = Pick<
+  StudentRegistration,
+  "fullName" | "biNumber" | "birthDate" | "gender" | "phone" | "personalEmail" | "province" | "municipality" | "neighbourhood" | "street"
+>;
+
+/** Field label per personal-data column, for change logs and error lists. */
+export const PERSONAL_LABEL: Record<keyof PersonalData, string> = {
+  fullName: "Nome",
+  biNumber: "N.º do BI",
+  birthDate: "Data de nascimento",
+  gender: "Género",
+  phone: "Telefone",
+  personalEmail: "Email pessoal",
+  province: "Província",
+  municipality: "Município",
+  neighbourhood: "Bairro / Comuna",
+  street: "Rua e casa",
+};
+
+/**
+ * The identification and contact columns, as registered or as corrected later
+ * by the Secretaria. `currentYear` is the calendar year in Luanda.
+ */
+export function validatePersonalData(
   raw: StudentRowInput,
-  ctx: RegistrationContext,
-): { ok: true; data: StudentRegistration } | { ok: false; errors: FieldErrors } {
+  currentYear: number,
+): { ok: true; data: PersonalData } | { ok: false; errors: FieldErrors } {
   const errors: FieldErrors = {};
   const v = (k: StudentColumn) => (raw[k] ?? "").trim();
 
@@ -97,7 +121,7 @@ export function validateStudentRow(
   const birthDate = parseDateDMY(v("data_nascimento"));
   if (!birthDate) errors.data_nascimento = "Data inválida. Use DD/MM/AAAA.";
   else {
-    const age = ctx.currentYear - Number(birthDate.slice(0, 4));
+    const age = currentYear - Number(birthDate.slice(0, 4));
     if (age < 14 || age > 90) errors.data_nascimento = "Verifique a data de nascimento.";
   }
 
@@ -116,6 +140,32 @@ export function validateStudentRow(
 
   const municipality = v("municipio");
   if (!municipality) errors.municipio = "Indique o município.";
+
+  if (Object.keys(errors).length) return { ok: false, errors };
+  return {
+    ok: true,
+    data: {
+      fullName,
+      biNumber,
+      birthDate: birthDate!,
+      gender: gender!,
+      phone: phone!,
+      personalEmail,
+      province: province!,
+      municipality,
+      neighbourhood: v("bairro") || null,
+      street: v("morada") || null,
+    },
+  };
+}
+
+export function validateStudentRow(
+  raw: StudentRowInput,
+  ctx: RegistrationContext,
+): { ok: true; data: StudentRegistration } | { ok: false; errors: FieldErrors } {
+  const personal = validatePersonalData(raw, ctx.currentYear);
+  const errors: FieldErrors = personal.ok ? {} : { ...personal.errors };
+  const v = (k: StudentColumn) => (raw[k] ?? "").trim();
 
   const course = ctx.courses.find((c) => fold(c.code) === fold(v("curso")));
   if (!course) errors.curso = "Curso desconhecido. Use o código do curso.";
@@ -147,20 +197,11 @@ export function validateStudentRow(
   const studentNumber = v("numero") || null;
   if (studentNumber && !/^\d{6,12}$/.test(studentNumber)) errors.numero = "O n.º de estudante deve ter 6 a 12 dígitos.";
 
-  if (Object.keys(errors).length) return { ok: false, errors };
+  if (!personal.ok || Object.keys(errors).length) return { ok: false, errors };
   return {
     ok: true,
     data: {
-      fullName,
-      biNumber,
-      birthDate: birthDate!,
-      gender: gender!,
-      phone: phone!,
-      personalEmail,
-      province: province!,
-      municipality,
-      neighbourhood: v("bairro") || null,
-      street: v("morada") || null,
+      ...personal.data,
       courseId: course!.id,
       yearOfStudy,
       classGroupId,
@@ -259,6 +300,37 @@ export function generateActivationCode(random: (n: number) => Uint8Array = (n) =
 export function normalizeActivationCode(code: string) {
   const c = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
   return c.length === 8 ? `${c.slice(0, 4)}-${c.slice(4)}` : null;
+}
+
+/* ───────────── Matrícula status (the student's life-cycle) ───────────── */
+
+/**
+ * `students.status` is the life-cycle: matriculado (studying), suspenso
+ * (paused, may come back), anulado (left; final) or concluido (finished the
+ * course; final). Each academic year's `enrollments` row says whether the
+ * student renewed the matrícula that year, and mirrors a suspension or
+ * annulment made during it. ("inscrito" is not used for students.)
+ */
+export type StudentStatus = "matriculado" | "inscrito" | "suspenso" | "anulado" | "concluido";
+
+export const STATUS_CHANGES: Record<StudentStatus, StudentStatus[]> = {
+  matriculado: ["suspenso", "anulado", "concluido"],
+  inscrito: ["suspenso", "anulado", "concluido"],
+  suspenso: ["matriculado", "anulado"],
+  anulado: [],
+  concluido: [],
+};
+
+/** The button for moving a student to each status. */
+export const STATUS_ACTION: Record<Exclude<StudentStatus, "inscrito">, string> = {
+  matriculado: "Reactivar a matrícula",
+  suspenso: "Suspender a matrícula",
+  anulado: "Anular a matrícula",
+  concluido: "Dar o curso como concluído",
+};
+
+export function canChangeStatus(from: StudentStatus, to: StudentStatus) {
+  return STATUS_CHANGES[from].includes(to);
 }
 
 export const ACTIVATION_HOURS = 72;

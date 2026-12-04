@@ -1,9 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import type { FormState } from "@/lib/form-state";
 import { z } from "zod";
 import { requirePermission, requireRole } from "@/lib/auth";
 import {
+  openResitSheet,
   publishSheet,
   returnSheet,
   saveGrades,
@@ -67,4 +70,19 @@ export async function publishSheetAction(sheetId: string): Promise<ActionResult>
     "Pauta publicada. Os estudantes foram notificados.",
     ["/academico", "/estudante"],
   );
+}
+
+/** Open the recurso or época especial pauta of a published época normal pauta, then go to it. */
+export async function openResitAction(sheetId: string, epoch: "recurso" | "especial", _: FormState, form: FormData): Promise<FormState> {
+  const viewer = await requirePermission("pautas.validar");
+  let id: string;
+  try {
+    id = await openResitSheet(viewer, sheetId, epoch, form.getAll("estudante").map(String));
+  } catch (e) {
+    if (e instanceof WorkflowError) return { error: e.message, at: Date.now() };
+    throw e;
+  }
+  revalidatePath("/academico", "layout");
+  revalidatePath("/docente", "layout");
+  redirect(`/academico/pautas/${id}`);
 }

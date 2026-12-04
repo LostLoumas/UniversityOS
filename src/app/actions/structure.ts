@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { ALL_PORTALS, revalidatePortals } from "@/lib/revalidate";
 import { redirect } from "next/navigation";
 import { requirePermission } from "@/lib/auth";
 import {
@@ -32,8 +32,8 @@ async function run(fn: () => Promise<unknown>, ok: string | ((r: unknown) => str
     if (e instanceof StructureError) return { error: e.message, fieldErrors: e.fieldErrors, at: Date.now() };
     throw e;
   }
-  // Structure feeds every portal (turmas, pautas, current semester).
-  revalidatePath("/", "layout");
+  // Structure feeds every portal (turmas, pautas, current semester), but no public page.
+  revalidatePortals(ALL_PORTALS);
   return { ok: typeof ok === "string" ? ok : ok(result), at: Date.now() };
 }
 

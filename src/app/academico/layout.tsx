@@ -19,7 +19,7 @@ export default function AcademicLayout({ children }: LayoutProps<"/academico">) 
         { href: "/academico/documentos", label: "Documentos", perms: ["documentos.emitir"] },
         { href: "/academico/horarios", label: "Horários", perms: ["horarios.gerir"] },
         { href: "/academico/propinas", label: "Propinas", perms: ["propinas.editar"] },
-        { href: "/academico/regulamento", label: "Regulamento", perms: ["regulamento.editar"] },
+        { href: "/academico/regulamento", label: "Regulamentos", perms: ["regulamento.editar"] },
       ]}
     >
       {children}

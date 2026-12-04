@@ -1,5 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { getStudentProfile } from "@/lib/dal/student";
+import { getOwnAccount } from "@/lib/dal/account";
+import { AccountSecurity } from "@/components/account-panel";
 import { Card, CardHeader, PageHeader } from "@/components/ui";
 import { ENROLLMENT_LABEL, formatAddress, formatDate, formatPhone, ordinalYear, REGIME_LABEL } from "@/lib/locale";
 
@@ -7,7 +9,7 @@ export const metadata = { title: "Perfil" };
 
 export default async function PerfilPage() {
   const viewer = await requireRole("student");
-  const p = await getStudentProfile(viewer);
+  const [p, account] = await Promise.all([getStudentProfile(viewer), getOwnAccount(viewer)]);
   const u = p.user;
 
   return (
@@ -41,6 +43,7 @@ export default async function PerfilPage() {
             ]}
           />
         </Card>
+        <AccountSecurity sessions={account.sessions} student />
       </div>
     </>
   );

@@ -67,9 +67,14 @@ export default async function LecturerSheetPage({ params }: PageProps<"/docente/
         </p>
       )}
       <Card className="overflow-hidden">
-        <GradeEntry key={version} sheetId={sheet.id} roster={rosterRows} rules={scheme.rules} editable={editable} />
+        <GradeEntry key={version} sheetId={sheet.id} roster={rosterRows} rules={scheme.rules} editable={editable} epoch={sheet.epoch} />
       </Card>
-      <RulesNote rules={scheme.rules} frozen={scheme.frozen} />
+      {sheet.epoch !== "normal" && (
+        <p className="mb-4 rounded-[14px] border border-line bg-canvas px-4 py-3 text-[14px] text-ink-2">
+          Na {EPOCH_LABEL[sheet.epoch].toLowerCase()} estão só os estudantes admitidos. Lance a nota do exame (ou a falta); a avaliação contínua é a da época normal.
+        </p>
+      )}
+      <RulesNote rules={scheme.rules} frozen={scheme.frozen} epoch={sheet.epoch} name={scheme.name} />
 
       <Card className="mt-6">
         <CardHeader title="Histórico de alterações" subtitle="Cada lançamento, alteração e mudança de estado fica registada." />

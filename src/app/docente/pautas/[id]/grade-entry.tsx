@@ -3,7 +3,7 @@
 import { useMemo, useState, useTransition } from "react";
 import { Send } from "lucide-react";
 import { saveGradesAction, submitSheetAction, type ActionResult } from "@/app/actions/grades";
-import { computeOutcome, isValidGrade, type GradingRules } from "@/lib/grading";
+import { computeFor, isValidGrade, type Epoch, type GradingRules } from "@/lib/grading";
 import { GradeRuler } from "@/components/grade-ruler";
 import { ResultPill, formatGrade } from "@/components/ui";
 import { formatRate } from "@/lib/attendance";
@@ -36,12 +36,16 @@ export function GradeEntry({
   roster,
   rules,
   editable,
+  epoch = "normal",
 }: {
   sheetId: string;
   roster: RosterRow[];
   rules: GradingRules;
   editable: boolean;
+  /** In a recurso or época especial only the exam is entered. */
+  epoch?: Epoch;
 }) {
+  const resit = epoch !== "normal";
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() =>
     Object.fromEntries(
       roster.map((r) => [r.studentId, { continuous: toText(r.continuous), exam: toText(r.exam), examAbsent: r.examAbsent }]),
@@ -78,11 +82,11 @@ export function GradeEntry({
           invalid,
           changed,
           correction,
-          outcome: computeOutcome({ continuous, exam, examAbsent: d.examAbsent, excludedForAbsence: r.excludedForAbsence }, rules),
+          outcome: computeFor(epoch, { continuous, exam, examAbsent: d.examAbsent, excludedForAbsence: r.excludedForAbsence }, rules),
           entry: { studentId: r.studentId, continuous, exam, examAbsent: d.examAbsent },
         };
       }),
-    [roster, drafts, rules],
+    [roster, drafts, rules, epoch],
   );
 
   const dirty = rows.filter((r) => r.changed);
@@ -114,7 +118,7 @@ export function GradeEntry({
             <tr>
               <th>N.º</th>
               <th>Estudante</th>
-              <th className="w-24 text-right">Avaliação</th>
+              <th className="w-24 text-right">{resit ? "Avaliação (normal)" : "Avaliação"}</th>
               <th className="w-24 text-right">Exame</th>
               <th className="w-16 text-center">Faltou</th>
               <th className="w-16 text-right">Final</th>
@@ -138,7 +142,7 @@ export function GradeEntry({
                   <GradeInput
                     label={`Avaliação de ${r.name}`}
                     value={r.draft.continuous}
-                    disabled={!editable}
+                    disabled={!editable || resit}
                     onChange={(v) => set(r.studentId, { continuous: v })}
                     error={parse(r.draft.continuous) === "invalid" || (typeof parse(r.draft.continuous) === "number" && !isValidGrade(parse(r.draft.continuous) as number, rules))}
                   />

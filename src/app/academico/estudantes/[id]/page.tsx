@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { requirePermission } from "@/lib/auth";
 import { getInstitutionHeader, getStudentForSecretaria } from "@/lib/dal/registration";
+import { getStudentEditContext } from "@/lib/dal/student-records";
 import { siteOrigin } from "@/lib/origin";
 import { Card, CardHeader, PageHeader, Pill, TextLink } from "@/components/ui";
 import {
@@ -15,19 +16,34 @@ import {
 } from "@/lib/locale";
 import { ACTIVATION_MAX_ATTEMPTS } from "@/lib/registration";
 import { ReissueCode } from "./reissue";
+import { PersonalDataForm, RenewForm, StatusForm, TurmaForm } from "./record-forms";
 
 export const metadata = { title: "Ficha do estudante" };
 
-export default async function StudentRecordPage({ params }: PageProps<"/academico/estudantes/[id]">) {
+const DONE: Record<string, string> = {
+  "dados-corrigidos": "Dados corrigidos. O estudante foi avisado.",
+  "turma-alterada": "Turma ou regime alterados. As disciplinas e o horário do estudante já são os da turma.",
+  "estado-matriculado": "Matrícula reactivada.",
+  "estado-suspenso": "Matrícula suspensa. O estudante foi avisado com o motivo.",
+  "estado-anulado": "Matrícula anulada. As propinas por pagar mantêm-se: a Tesouraria pode anulá-las.",
+  "estado-concluido": "Conclusão do curso registada.",
+  "matricula-renovada": "Matrícula renovada. O estudante foi avisado.",
+};
+
+export default async function StudentRecordPage({ params, searchParams }: PageProps<"/academico/estudantes/[id]">) {
   const viewer = await requirePermission("estudantes.registar");
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
-  const [rec, institution, origin] = await Promise.all([
+  const [rec, edit, institution, origin, sp] = await Promise.all([
     getStudentForSecretaria(viewer, id),
+    getStudentEditContext(viewer, id),
     getInstitutionHeader(viewer),
     siteOrigin(),
+    searchParams,
   ]);
-  if (!rec) notFound();
+  if (!rec || !edit) notFound();
+  const feito = typeof sp.feito === "string" ? DONE[sp.feito] : undefined;
+  const active = rec.student.status === "matriculado" || rec.student.status === "inscrito";
   const { student, user, activation } = rec;
   const now = new Date();
 
@@ -55,6 +71,17 @@ export default async function StudentRecordPage({ params }: PageProps<"/academic
         }
       />
 
+      {feito && (
+        <p role="status" className="rise mb-4 rounded-[14px] border border-pass/20 bg-pass-soft px-4 py-3 text-[14px] font-medium text-pass">
+          {feito}
+        </p>
+      )}
+      {active && edit.academicYear && !edit.currentEnrolment && (
+        <p className="mb-4 rounded-[14px] border border-warn/20 bg-warn-soft px-4 py-3 text-[14px] text-ink">
+          <strong className="font-semibold">Matrícula por renovar.</strong> O estudante não tem matrícula em {edit.academicYear.label}: renove-a ao lado.
+        </p>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
         <div className="space-y-6">
           <Card>
@@ -69,8 +96,30 @@ export default async function StudentRecordPage({ params }: PageProps<"/academic
                 ["Ano de ingresso", String(student.admissionYear)],
                 ["Disciplinas inscritas", String(rec.disciplines)],
                 ["Facturas", rec.fees.invoices ? `${rec.fees.invoices} · ${formatKz(rec.fees.total)}` : "Nenhuma"],
+                [
+                  "Matrículas por ano",
+                  edit.history.length
+                    ? edit.history.map((h) => `${h.year}: ${ordinalYear(h.yearOfStudy)}${h.status === "matriculado" ? "" : ` (${ENROLLMENT_LABEL[h.status].toLowerCase()})`}`).join(" · ")
+                    : "—",
+                ],
               ]}
             />
+            {active && edit.currentEnrolment && (
+              <details className="group border-t border-line px-5 py-4">
+                <summary className="cursor-pointer list-none text-[14px] font-semibold text-rio [&::-webkit-details-marker]:hidden">
+                  Mudar de turma ou de regime
+                </summary>
+                <div className="mt-4">
+                  <TurmaForm
+                    studentId={rec.student.id}
+                    groups={edit.classGroups}
+                    classGroupId={rec.student.classGroupId}
+                    regime={rec.student.regime}
+                    yearOfStudy={rec.student.currentYearOfStudy}
+                  />
+                </div>
+              </details>
+            )}
           </Card>
           <Card>
             <CardHeader title="Dados pessoais" />
@@ -84,10 +133,34 @@ export default async function StudentRecordPage({ params }: PageProps<"/academic
                 ["Morada", formatAddress(user) || "—"],
               ]}
             />
+            <details className="group border-t border-line px-5 py-4">
+              <summary className="cursor-pointer list-none text-[14px] font-semibold text-rio [&::-webkit-details-marker]:hidden">
+                Corrigir dados pessoais
+              </summary>
+              <div className="mt-4">
+                <PersonalDataForm studentId={rec.student.id} user={user} />
+              </div>
+            </details>
           </Card>
         </div>
 
         <aside className="space-y-6">
+          {active && edit.academicYear && !edit.currentEnrolment && (
+            <Card className="p-5">
+              <h2 className="text-[15px] font-semibold">Renovar matrícula</h2>
+              <p className="mt-1 mb-4 text-[13px] text-ink-2">
+                Para {edit.academicYear.label}. O estudante entra nas disciplinas da turma escolhida.
+              </p>
+              <RenewForm
+                studentId={rec.student.id}
+                academicYear={edit.academicYear.label}
+                durationYears={edit.durationYears}
+                yearOfStudy={rec.student.currentYearOfStudy}
+                groups={edit.classGroups}
+                hasFeePlan={edit.hasFeePlan}
+              />
+            </Card>
+          )}
           <Card className="p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-[15px] font-semibold">Acesso ao portal</h2>
@@ -114,6 +187,15 @@ export default async function StudentRecordPage({ params }: PageProps<"/academic
                   yearOfStudy: student.currentYearOfStudy,
                 }}
               />
+            </div>
+          </Card>
+          <Card className="p-5">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-[15px] font-semibold">Estado da matrícula</h2>
+              <Pill t={active ? "pass" : rec.student.status === "suspenso" ? "warn" : "neutral"}>{ENROLLMENT_LABEL[rec.student.status]}</Pill>
+            </div>
+            <div className="mt-4">
+              <StatusForm studentId={rec.student.id} status={rec.student.status} />
             </div>
           </Card>
           <p className="no-print px-1 text-[12px] text-ink-3">

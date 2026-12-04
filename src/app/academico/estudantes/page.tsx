@@ -1,18 +1,44 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { FileSpreadsheet, Search, UserPlus } from "lucide-react";
 import { requirePermission } from "@/lib/auth";
-import { listStudents } from "@/lib/dal/registration";
-import { Card, EmptyState, PageHeader, Pill } from "@/components/ui";
-import { formatDate, ordinalYear } from "@/lib/locale";
+import { listStudents, type StudentFilter } from "@/lib/dal/registration";
+import { Card, EmptyState, PageHeader, Pager, Pill, Segmented } from "@/components/ui";
+import { ENROLLMENT_LABEL, formatDate, ordinalYear } from "@/lib/locale";
+
+const FILTERS: { key: StudentFilter; label: string }[] = [
+  { key: "todos", label: "Todos" },
+  { key: "por_activar", label: "Por activar" },
+  { key: "por_renovar", label: "Por renovar" },
+  { key: "inactivos", label: "Suspensos e anulados" },
+];
+
+const EMPTY: Record<StudentFilter, string> = {
+  todos: "Ainda sem estudantes",
+  por_activar: "Todas as contas estão activas",
+  por_renovar: "Todas as matrículas estão renovadas",
+  inactivos: "Nenhuma matrícula suspensa, anulada ou concluída",
+};
 
 export const metadata = { title: "Estudantes · Área Académica" };
 
 export default async function StudentsPage({ searchParams }: PageProps<"/academico/estudantes">) {
   const viewer = await requirePermission("estudantes.registar");
-  const { q } = await searchParams;
-  const term = typeof q === "string" ? q : "";
-  const students = await listStudents(viewer, term);
-  const pending = students.filter((s) => !s.activated).length;
+  const sp = await searchParams;
+  const term = typeof sp.q === "string" ? sp.q : "";
+  const filter = FILTERS.find((f) => f.key === sp.filtro)?.key ?? "todos";
+  const page = Number(typeof sp.pagina === "string" ? sp.pagina : 1) || 1;
+  const { rows: students, total, perPage, academicYear, page: current } = await listStudents(viewer, { q: term, filter, page });
+  const href = (p: { filtro?: string; pagina?: number }) => {
+    const params = new URLSearchParams();
+    if (term) params.set("q", term);
+    if ((p.filtro ?? filter) !== "todos") params.set("filtro", p.filtro ?? filter);
+    if (p.pagina && p.pagina > 1) params.set("pagina", String(p.pagina));
+    const s = params.toString();
+    return `/academico/estudantes${s ? `?${s}` : ""}`;
+  };
+  // A page past the end (the list got shorter, or a typed address): go to the last one.
+  if (students.length === 0 && total > 0) redirect(href({ pagina: Math.ceil(total / perPage) }));
 
   return (
     <>
@@ -32,9 +58,11 @@ export default async function StudentsPage({ searchParams }: PageProps<"/academi
         }
       />
 
+      <Segmented active={filter} items={FILTERS.map((f) => ({ key: f.key, label: f.label, href: href({ filtro: f.key }) }))} />
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
           <form role="search" className="relative w-full max-w-sm">
+            {filter !== "todos" && <input type="hidden" name="filtro" value={filter} />}
             <Search size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-3" />
             <input
               name="q"
@@ -45,13 +73,17 @@ export default async function StudentsPage({ searchParams }: PageProps<"/academi
             />
           </form>
           <p className="text-[13px] text-ink-3">
-            {students.length} {students.length === 1 ? "estudante" : "estudantes"}
-            {pending > 0 && <> · {pending} por activar</>}
+            {total} {total === 1 ? "estudante" : "estudantes"}
+            {filter === "por_renovar" && academicYear && <> sem matrícula em {academicYear}</>}
           </p>
         </div>
         {students.length === 0 ? (
-          <EmptyState title={term ? "Nenhum estudante encontrado" : "Ainda sem estudantes"}>
-            {term ? "Procure pelo nome, pelo n.º de estudante ou pelo BI." : "Registe o primeiro estudante ou importe a lista de admitidos."}
+          <EmptyState title={term ? "Nenhum estudante encontrado" : EMPTY[filter]}>
+            {term
+              ? "Procure pelo nome, pelo n.º de estudante ou pelo BI."
+              : filter === "todos"
+                ? "Registe o primeiro estudante ou importe a lista de admitidos."
+                : null}
           </EmptyState>
         ) : (
           <div className="overflow-x-auto">
@@ -81,7 +113,17 @@ export default async function StudentsPage({ searchParams }: PageProps<"/academi
                       <span className="block text-[12px] text-ink-3">{ordinalYear(s.yearOfStudy)}</span>
                     </td>
                     <td>{s.classCode ?? <span className="text-ink-3">—</span>}</td>
-                    <td>{s.activated ? <Pill t="pass">Activa</Pill> : <Pill t="warn">Por activar</Pill>}</td>
+                    <td>
+                      {s.status === "matriculado" || s.status === "inscrito" ? (
+                        s.activated ? (
+                          <Pill t="pass">Activa</Pill>
+                        ) : (
+                          <Pill t="warn">Por activar</Pill>
+                        )
+                      ) : (
+                        <Pill t={s.status === "concluido" ? "rio" : "fail"}>{ENROLLMENT_LABEL[s.status]}</Pill>
+                      )}
+                    </td>
                     <td className="text-right text-[13px] text-ink-3 tabular">{formatDate(s.registeredAt)}</td>
                   </tr>
                 ))}
@@ -89,6 +131,7 @@ export default async function StudentsPage({ searchParams }: PageProps<"/academi
             </table>
           </div>
         )}
+        <Pager page={current} total={total} perPage={perPage} href={(n) => href({ pagina: n })} />
       </Card>
     </>
   );

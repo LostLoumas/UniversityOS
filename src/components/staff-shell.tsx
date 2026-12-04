@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
-import { LogOut } from "lucide-react";
+import { LogOut, UserRound } from "lucide-react";
 import { logoutAction } from "@/app/actions/auth";
 import { getViewer } from "@/lib/auth";
 import { academicHomeFor, adminHomeFor, canAny, tesourariaHomeFor, type Permission } from "@/lib/permissions";
@@ -12,15 +12,24 @@ import { AreaMenu, NotificationsLink, StaffNavLinksLive } from "./staff-nav-link
 export type StaffLink = { href: string; label: string; exact?: boolean; also?: string; perms?: Permission[] };
 type AreaKey = StaffArea;
 
-async function Who() {
+/** The person's name (an icon on narrower screens), leading to their account. */
+async function Who({ area }: { area: AreaKey }) {
   const v = await getViewer();
   if (!v) return null;
   const scope = await scopeName(v);
   return (
-    <span className="hidden text-right text-[13px] leading-tight whitespace-nowrap text-ink-2 xl:block">
-      {v.fullName}
-      {scope && <span className="block text-[11px] text-ink-3">Âmbito: {scope}</span>}
-    </span>
+    <Link
+      href={`${AREA_BASE[area]}/conta`}
+      aria-label={`A sua conta: ${v.fullName}`}
+      title="A sua conta"
+      className="grid size-9 place-items-center rounded-full text-ink-2 hover:bg-sunken xl:block xl:size-auto xl:rounded-lg xl:px-2 xl:py-1 xl:text-right"
+    >
+      <UserRound className="size-[18px] xl:hidden" />
+      <span className="hidden text-[13px] leading-tight whitespace-nowrap xl:block">
+        {v.fullName}
+        {scope && <span className="block text-[11px] text-ink-3">Âmbito: {scope}</span>}
+      </span>
+    </Link>
   );
 }
 
@@ -103,7 +112,7 @@ export function StaffShell({
               <AreaSwitcher current={areaKey} />
             </Suspense>
             <Suspense fallback={<span aria-hidden />}>
-              <Who />
+              <Who area={areaKey} />
             </Suspense>
             <form action={logoutAction}>
               <button

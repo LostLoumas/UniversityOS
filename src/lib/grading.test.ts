@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeOutcome, DEFAULT_RULES, resultLabel, roundGrade, validateRules } from "./grading";
+import { computeFor, computeOutcome, computeResitOutcome, DEFAULT_RULES, resultLabel, roundGrade, validateRules } from "./grading";
 
 describe("computeOutcome with default rules (50/50, half-up, pass at 10)", () => {
   it.each([
@@ -85,5 +85,32 @@ describe("validateRules", () => {
   });
   it("accepts the default regulation", () => {
     expect(validateRules(DEFAULT_RULES)).toEqual([]);
+  });
+});
+
+describe("recurso and época especial", () => {
+  it("takes the resit exam as the final grade by default", () => {
+    expect(computeResitOutcome({ continuous: 6, exam: 13 }, DEFAULT_RULES)).toEqual({ final: 13, result: "aprovado" });
+    expect(computeResitOutcome({ continuous: 18, exam: 8 }, DEFAULT_RULES)).toEqual({ final: 8, result: "reprovado" });
+  });
+
+  it("weighs it with the época normal's continuous grade when the regulation says so", () => {
+    const rules = { ...DEFAULT_RULES, resitRule: "ponderada" as const };
+    expect(computeResitOutcome({ continuous: 8, exam: 13 }, rules)).toEqual({ final: 11, result: "aprovado" }); // 10.5 → 11
+    expect(computeResitOutcome({ continuous: 4, exam: 13 }, rules).result).toBe("reprovado"); // 8.5 → 9
+  });
+
+  it("records a missed resit as faltou, and keeps the exam minimum", () => {
+    expect(computeResitOutcome({ continuous: 12, exam: null, examAbsent: true }, DEFAULT_RULES)).toEqual({ final: null, result: "faltou" });
+    expect(computeResitOutcome({ continuous: 12, exam: null }, DEFAULT_RULES).result).toBe("pendente");
+    const strict = { ...DEFAULT_RULES, resitRule: "ponderada" as const, examMin: 8 };
+    expect(computeResitOutcome({ continuous: 20, exam: 7 }, strict)).toEqual({ final: 14, result: "reprovado" });
+  });
+
+  it("ignores exemption, admission and absence exclusion, which belong to the época normal", () => {
+    const rules = { ...DEFAULT_RULES, exemptionMin: 14, examAdmissionMin: 7 };
+    expect(computeFor("recurso", { continuous: 15, exam: 9, excludedForAbsence: true }, rules)).toEqual({ final: 9, result: "reprovado" });
+    expect(computeFor("especial", { continuous: 5, exam: 12 }, rules)).toEqual({ final: 12, result: "aprovado" });
+    expect(computeFor("normal", { continuous: 15, exam: 9 }, rules).result).toBe("dispensado");
   });
 });

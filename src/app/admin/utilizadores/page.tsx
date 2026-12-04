@@ -1,8 +1,9 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { Search, UserPlus } from "lucide-react";
 import { requirePermission } from "@/lib/auth";
 import { listUsers, type UserFilter } from "@/lib/dal/admin";
-import { Card, EmptyState, PageHeader, Pill, Segmented } from "@/components/ui";
+import { Card, EmptyState, PageHeader, Pager, Pill, Segmented } from "@/components/ui";
 import { ROLE_LABEL, type Role } from "@/lib/permissions";
 
 export const metadata = { title: "Utilizadores · Administração" };
@@ -20,8 +21,17 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/util
   const filter = (FILTERS.find((f) => f.key === sp.filtro)?.key ?? "funcionarios") as UserFilter;
   const role = typeof sp.papel === "string" && sp.papel in ROLE_LABEL ? (sp.papel as Role) : undefined;
   const q = typeof sp.q === "string" ? sp.q : "";
-  const users = await listUsers(viewer, role === "student" ? "estudantes" : filter, q, role);
+  const page = Number(typeof sp.pagina === "string" ? sp.pagina : 1) || 1;
+  const { rows: users, total, perPage, page: current } = await listUsers(viewer, role === "student" ? "estudantes" : filter, q, role, page);
   const activeFilter = role === "student" ? "estudantes" : filter;
+  const pageHref = (n: number) => {
+    const params = new URLSearchParams({ filtro: activeFilter });
+    if (role) params.set("papel", role);
+    if (q) params.set("q", q);
+    if (n > 1) params.set("pagina", String(n));
+    return `/admin/utilizadores?${params}`;
+  };
+  if (users.length === 0 && total > 0) redirect(pageHref(Math.ceil(total / perPage)));
 
   return (
     <>
@@ -56,7 +66,7 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/util
                 ·{" "}
               </>
             )}
-            {users.length} {users.length === 1 ? "conta" : "contas"}
+            {total} {total === 1 ? "conta" : "contas"}
           </p>
         </div>
         {users.length === 0 ? (
@@ -105,6 +115,7 @@ export default async function UsersPage({ searchParams }: PageProps<"/admin/util
             </table>
           </div>
         )}
+        <Pager page={current} total={total} perPage={perPage} href={pageHref} />
       </Card>
     </>
   );

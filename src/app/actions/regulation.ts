@@ -1,12 +1,19 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq } from "drizzle-orm";
+import { redirect } from "next/navigation";
+import { revalidatePortals } from "@/lib/revalidate";
 import { z } from "zod";
-import { getDb, schema } from "@/db";
 import { requirePermission } from "@/lib/auth";
-import { recordAudit } from "@/lib/audit";
-import { validateRules, type GradingRules } from "@/lib/grading";
+import type { FormState } from "@/lib/form-state";
+import type { GradingRules } from "@/lib/grading";
+import {
+  assignRegulation,
+  createRegulation,
+  deleteRegulation,
+  RegulationError,
+  saveRegulation,
+} from "@/lib/dal/regulations";
 
 export type RegulationState = { ok?: string; errors?: string[] };
 
@@ -28,7 +35,13 @@ const Form = z.object({
   examMin: optionalNum,
   rounding: z.enum(["half_up", "floor", "none"]),
   decimals: z.coerce.number().int(),
+  resitRule: z.enum(["exame", "ponderada"]),
 });
+
+/** Grades are computed with the regulation wherever they are shown: the staff areas and the student's own pages. */
+function refreshGrades() {
+  revalidatePortals(["academico", "docente", "estudante"]);
+}
 
 export async function saveRegulationAction(_: RegulationState, form: FormData): Promise<RegulationState> {
   const viewer = await requirePermission("regulamento.editar");
@@ -36,27 +49,50 @@ export async function saveRegulationAction(_: RegulationState, form: FormData): 
   if (!parsed.success) return { errors: ["Verifique os valores introduzidos."] };
   const { schemeId, name, ...rest } = parsed.data;
   const rules: GradingRules = { ...rest, examWeight: 100 - rest.continuousWeight };
-  const errors = validateRules(rules);
-  if (rules.continuousWeight < 0 || rules.continuousWeight > 100) errors.push("O peso deve estar entre 0 e 100%.");
-  if (errors.length) return { errors };
-
-  const db = await getDb();
-  const updated = await db
-    .update(schema.gradingSchemes)
-    .set({ name, ...rules })
-    .where(and(eq(schema.gradingSchemes.id, schemeId), eq(schema.gradingSchemes.tenantId, viewer.tenantId)))
-    .returning({ id: schema.gradingSchemes.id });
-  if (!updated.length) return { errors: ["Regulamento não encontrado."] };
-  await recordAudit({
-    tenantId: viewer.tenantId,
-    actorUserId: viewer.userId,
-    action: "regulamento.alterado",
-    entityType: "regulamento",
-    entityId: schemeId,
-    summary: `Alterou o regulamento "${name}"`,
-    metadata: { ...rules },
-  });
-
-  revalidatePath("/", "layout");
+  try {
+    const errors = await saveRegulation(viewer, schemeId, name, rules);
+    if (errors.length) return { errors };
+  } catch (e) {
+    if (e instanceof RegulationError) return { errors: [e.message] };
+    throw e;
+  }
+  refreshGrades();
   return { ok: "Regulamento guardado. Aplica-se às pautas ainda não validadas." };
+}
+
+export async function createRegulationAction(_: FormState, form: FormData): Promise<FormState> {
+  const viewer = await requirePermission("regulamento.editar");
+  let id: string;
+  try {
+    id = await createRegulation(viewer, String(form.get("nome") ?? ""));
+  } catch (e) {
+    if (e instanceof RegulationError) return { fieldErrors: { nome: e.message }, at: Date.now() };
+    throw e;
+  }
+  revalidatePath("/academico/regulamento");
+  redirect(`/academico/regulamento/${id}?feito=criado`);
+}
+
+export async function assignRegulationAction(id: string, _: FormState, form: FormData): Promise<FormState> {
+  const viewer = await requirePermission("regulamento.editar");
+  try {
+    await assignRegulation(viewer, id, form.getAll("curso").map(String), form.getAll("disciplina").map(String));
+  } catch (e) {
+    if (e instanceof RegulationError) return { error: e.message, at: Date.now() };
+    throw e;
+  }
+  refreshGrades();
+  return { ok: "Guardado. As pautas ainda não validadas destes cursos e disciplinas passam a seguir este regulamento.", at: Date.now() };
+}
+
+export async function deleteRegulationAction(id: string): Promise<FormState> {
+  const viewer = await requirePermission("regulamento.editar");
+  try {
+    await deleteRegulation(viewer, id);
+  } catch (e) {
+    if (e instanceof RegulationError) return { error: e.message, at: Date.now() };
+    throw e;
+  }
+  revalidatePath("/academico/regulamento");
+  redirect("/academico/regulamento?feito=apagado");
 }

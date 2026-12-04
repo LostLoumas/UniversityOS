@@ -1,0 +1,1 @@
+ALTER TABLE "grading_schemes" ADD COLUMN "resit_rule" text DEFAULT 'exame' NOT NULL;

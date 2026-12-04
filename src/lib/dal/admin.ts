@@ -72,7 +72,10 @@ export async function getAdminOverview(viewer: Viewer) {
 
 export type UserFilter = "funcionarios" | "estudantes" | "por_activar" | "suspensos";
 
-export async function listUsers(viewer: Viewer, filter: UserFilter = "funcionarios", q = "", role?: Role) {
+/** Accounts per page in the administration list. */
+export const USERS_PER_PAGE = 50;
+
+export async function listUsers(viewer: Viewer, filter: UserFilter = "funcionarios", q = "", role?: Role, page = 1) {
   assertCan(viewer, "admin.utilizadores");
   const db = await getDb();
   const term = q.trim();
@@ -92,7 +95,9 @@ export async function listUsers(viewer: Viewer, filter: UserFilter = "funcionari
         )
       : undefined,
   );
-  return db
+  const current = Math.max(1, Math.floor(page));
+  const [rows, [{ total }]] = await Promise.all([
+    db
     .select({
       id: s.users.id,
       fullName: s.users.fullName,
@@ -109,8 +114,12 @@ export async function listUsers(viewer: Viewer, filter: UserFilter = "funcionari
     .leftJoin(s.students, eq(s.students.userId, s.users.id))
     .leftJoin(s.lecturers, eq(s.lecturers.userId, s.users.id))
     .where(where)
-    .orderBy(asc(s.users.fullName))
-    .limit(300);
+    .orderBy(asc(s.users.fullName), asc(s.users.id))
+    .limit(USERS_PER_PAGE)
+    .offset((current - 1) * USERS_PER_PAGE),
+    db.select({ total: count() }).from(s.users).leftJoin(s.students, eq(s.students.userId, s.users.id)).where(where),
+  ]);
+  return { rows, total, page: current, perPage: USERS_PER_PAGE };
 }
 
 export async function getUserDetail(viewer: Viewer, userId: string) {

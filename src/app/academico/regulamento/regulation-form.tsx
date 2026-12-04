@@ -21,6 +21,7 @@ export function RegulationForm({ schemeId, name, rules }: { schemeId: string; na
     examMin: rules.examMin === null ? "" : String(rules.examMin),
     rounding: rules.rounding,
     decimals: String(rules.decimals),
+    resitRule: rules.resitRule ?? "exame",
   });
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setV((p) => ({ ...p, [k]: e.target.value }));
@@ -38,6 +39,7 @@ export function RegulationForm({ schemeId, name, rules }: { schemeId: string; na
       examMin: n(v.examMin),
       rounding: v.rounding as GradingRules["rounding"],
       decimals: Number(v.decimals),
+      resitRule: v.resitRule,
     };
     return Object.values(r).some((x) => typeof x === "number" && !Number.isFinite(x)) ? null : r;
   }, [v]);
@@ -120,6 +122,16 @@ export function RegulationForm({ schemeId, name, rules }: { schemeId: string; na
               <option value="0">0</option>
               <option value="1">1</option>
               <option value="2">2</option>
+            </select>
+          </Field>
+        </fieldset>
+
+        <fieldset>
+          <legend className="eyebrow mb-3">Época de recurso e época especial</legend>
+          <Field label="Nota final" hint="A avaliação contínua é sempre a da época normal.">
+            <select name="resitRule" className="field" value={v.resitRule} onChange={set("resitRule")}>
+              <option value="exame">A nota do exame de recurso</option>
+              <option value="ponderada">A mesma ponderação, com o exame de recurso</option>
             </select>
           </Field>
         </fieldset>

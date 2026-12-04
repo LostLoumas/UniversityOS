@@ -1,6 +1,6 @@
 import { GradeRuler } from "@/components/grade-ruler";
 import { GradeValue, ResultPill } from "@/components/ui";
-import type { GradingRules, GradeResult } from "@/lib/grading";
+import type { Epoch, GradingRules, GradeResult } from "@/lib/grading";
 
 export type GradeRow = {
   key: string;
@@ -118,20 +118,38 @@ export function GradesTable({ rows, rules }: { rows: GradeRow[]; rules: GradingR
   );
 }
 
-/** `frozen`: the pauta was validated, and keeps the rules in force then. */
-export function RulesNote({ rules, frozen = false }: { rules: GradingRules; frozen?: boolean }) {
+/** `frozen`: the pauta was validated, and keeps the rules in force then. `epoch`: a resit says how its final is worked out. */
+export function RulesNote({
+  rules,
+  frozen = false,
+  epoch = "normal",
+  name,
+}: {
+  rules: GradingRules;
+  frozen?: boolean;
+  epoch?: Epoch;
+  /** The regulation's name, when the pauta follows one of a course or disciplina. */
+  name?: string;
+}) {
+  const weighted = `${rules.continuousWeight}% avaliação contínua + ${rules.examWeight}% exame`;
   const parts = [
-    `Nota final = ${rules.continuousWeight}% avaliação contínua + ${rules.examWeight}% exame`,
+    epoch === "normal"
+      ? `Nota final = ${weighted}`
+      : rules.resitRule === "ponderada"
+        ? `Nota final = ${weighted} (o exame da ${epoch === "recurso" ? "época de recurso" : "época especial"})`
+        : `Nota final = nota do exame da ${epoch === "recurso" ? "época de recurso" : "época especial"}`,
     `aprovação com ${rules.passMark} valores ou mais`,
   ];
-  if (rules.exemptionMin !== null) parts.push(`dispensa de exame com ${rules.exemptionMin} na avaliação`);
-  if (rules.examAdmissionMin !== null) parts.push(`admissão a exame com ${rules.examAdmissionMin} ou mais`);
+  if (epoch === "normal" && rules.exemptionMin !== null) parts.push(`dispensa de exame com ${rules.exemptionMin} na avaliação`);
+  if (epoch === "normal" && rules.examAdmissionMin !== null) parts.push(`admissão a exame com ${rules.examAdmissionMin} ou mais`);
   return (
     <p className="mt-4 px-1 text-[12px] text-ink-3">
       {parts.join(" · ")}.{" "}
       {frozen
         ? "Regras do regulamento de avaliação em vigor quando a pauta foi validada; alterações posteriores ao regulamento não a mudam."
-        : "Regras definidas pelo regulamento de avaliação da universidade."}
+        : name
+          ? `Regras do regulamento de avaliação "${name}".`
+          : "Regras definidas pelo regulamento de avaliação da universidade."}
     </p>
   );
 }

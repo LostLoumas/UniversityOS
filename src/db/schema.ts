@@ -217,6 +217,8 @@ export const gradingSchemes = pgTable(
       .notNull()
       .default("half_up"),
     decimals: smallint("decimals").notNull().default(0),
+    /** Final grade in a recurso or especial exam: see GradingRules.resitRule. */
+    resitRule: text("resit_rule").$type<"exame" | "ponderada">().notNull().default("exame"),
     isDefault: boolean("is_default").notNull().default(false),
     createdAt: createdAt(),
   },
@@ -1074,6 +1076,8 @@ export const sessions = pgTable("sessions", {
     .references(() => users.id, { onDelete: "cascade" }),
   tenantId: tenantId(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  /** Last request seen with this session (updated at most every few minutes), for the idle timeout. */
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt: createdAt(),
 });
 

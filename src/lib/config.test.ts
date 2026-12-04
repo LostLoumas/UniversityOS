@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertProductionConfig, demoMode, productionConfigProblems } from "./config";
+import { assertProductionConfig, demoMode, migrateOnStart, productionConfigProblems } from "./config";
 
 /** Production must never fall back to the demo university. */
 describe("deployment configuration", () => {
@@ -26,5 +26,12 @@ describe("deployment configuration", () => {
     expect(() => assertProductionConfig({ ...prod, DEMO_MODE: "true" })).not.toThrow();
     expect(() => assertProductionConfig({ NODE_ENV: "development" })).not.toThrow();
     expect(() => assertProductionConfig({ ...prod, NEXT_PHASE: "phase-production-build" })).not.toThrow();
+  });
+
+  it("migrates PostgreSQL in production only as a deploy step, unless told to", () => {
+    expect(migrateOnStart({ NODE_ENV: "production" })).toBe(true); // embedded demo database
+    expect(migrateOnStart(real)).toBe(false);
+    expect(migrateOnStart({ ...real, MIGRATE_ON_START: "true" })).toBe(true);
+    expect(migrateOnStart({ NODE_ENV: "development", DATABASE_URL: "postgres://x" })).toBe(true);
   });
 });

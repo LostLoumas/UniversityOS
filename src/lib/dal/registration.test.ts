@@ -113,8 +113,9 @@ describe("registering a student", () => {
     const good = await row();
     const bad = { ...(await row()), classGroupId: "00000000-0000-0000-0000-000000000000" };
     await expect(registerStudents(secretaria, [good, bad], { generateFees: true })).rejects.toThrow(/Turma inválida/);
-    const found = await listStudents(secretaria, good.biNumber);
-    expect(found).toHaveLength(0);
+    const found = await listStudents(secretaria, { q: good.biNumber });
+    expect(found.rows).toHaveLength(0);
+    expect(found.total).toBe(0);
   });
 
   it("is only available to the Secretaria", async () => {

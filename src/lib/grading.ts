@@ -14,6 +14,22 @@ export type GradingRules = {
   examMin: number | null;
   rounding: "half_up" | "floor" | "none";
   decimals: number;
+  /**
+   * The final grade in a recurso or época especial exam: the exam alone
+   * ("exame"), or weighted with the época normal's avaliação contínua like a
+   * normal exam ("ponderada"). Missing in rules frozen before it existed: "exame".
+   */
+  resitRule?: "exame" | "ponderada";
+};
+
+export type Epoch = "normal" | "recurso" | "especial";
+
+/** Order of the épocas: the latest published one a student sat is the result in force. */
+export const EPOCH_RANK: Record<Epoch, number> = { normal: 0, recurso: 1, especial: 2 };
+
+export const RESIT_RULE_LABEL: Record<NonNullable<GradingRules["resitRule"]>, string> = {
+  exame: "A nota do exame de recurso ou especial é a nota final",
+  ponderada: "O exame de recurso ou especial entra na média com a avaliação contínua, como o exame normal",
 };
 
 export type GradeInput = {
@@ -45,6 +61,7 @@ export const DEFAULT_RULES: GradingRules = {
   examMin: null,
   rounding: "half_up",
   decimals: 0,
+  resitRule: "exame",
 };
 
 export function roundGrade(value: number, rules: Pick<GradingRules, "rounding" | "decimals">) {
@@ -102,6 +119,26 @@ export function computeOutcome(input: GradeInput, rules: GradingRules): GradeOut
 
   if (rules.examMin !== null && exam < rules.examMin) return { final, result: "reprovado" };
   return { final, result: final >= rules.passMark ? "aprovado" : "reprovado" };
+}
+
+/**
+ * A recurso or época especial exam. Only students admitted to it are on the
+ * pauta, so no exemption, admission minimum or absence exclusion applies; the
+ * avaliação contínua is the época normal's, carried over.
+ */
+export function computeResitOutcome(input: GradeInput, rules: GradingRules): GradeOutcome {
+  const { continuous, exam, examAbsent } = input;
+  if (examAbsent) return { final: null, result: "faltou" };
+  if (exam === null) return { final: null, result: "pendente" };
+  const weighted = rules.resitRule === "ponderada" && continuous !== null;
+  const final = roundGrade(weighted ? (continuous * rules.continuousWeight + exam * rules.examWeight) / 100 : exam, rules);
+  if (rules.examMin !== null && exam < rules.examMin) return { final, result: "reprovado" };
+  return { final, result: final >= rules.passMark ? "aprovado" : "reprovado" };
+}
+
+/** The outcome by the rules of the pauta's epoch. */
+export function computeFor(epoch: Epoch, input: GradeInput, rules: GradingRules): GradeOutcome {
+  return epoch === "normal" ? computeOutcome(input, rules) : computeResitOutcome(input, rules);
 }
 
 /** "Excluído por faltas" when the exclusion came from attendance, otherwise the plain label. */

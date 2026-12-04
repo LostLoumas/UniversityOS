@@ -48,3 +48,16 @@ export function assertProductionConfig(env: Env = process.env) {
     throw new Error(`UniversityOS cannot start in production:\n- ${problems.join("\n- ")}`);
   }
 }
+
+/**
+ * Whether the app applies pending migrations itself when it connects. On the
+ * embedded demo database always; on PostgreSQL in development, or in
+ * production only with MIGRATE_ON_START=true. Otherwise migrations are a
+ * deploy step (`npm run db:migrate`) and the app only checks they were run,
+ * so several instances starting together never race to change the tables.
+ */
+export function migrateOnStart(env: Env = process.env) {
+  if (!env.DATABASE_URL) return true;
+  if (env.MIGRATE_ON_START === "true") return true;
+  return env.NODE_ENV !== "production";
+}

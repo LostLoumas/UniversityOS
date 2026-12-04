@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import {
@@ -280,7 +280,10 @@ describe("exclusion from the exam for absences", () => {
       .select({ id: schema.grades.id })
       .from(schema.grades)
       .where(and(eq(schema.grades.gradeSheetId, sheet.id), eq(schema.grades.studentId, absentee)));
+    // Test set-up only: the grade history is append-only (migration 0019), so its trigger is bypassed to remove the grade.
+    await db.execute(sql`set session_replication_role = replica`);
     await db.delete(schema.gradeAuditLog).where(eq(schema.gradeAuditLog.gradeId, old.id));
+    await db.execute(sql`set session_replication_role = origin`);
     await db.delete(schema.grades).where(eq(schema.grades.id, old.id));
 
     await returnSheet(reviewer, sheet.id, "Rever as presenças");

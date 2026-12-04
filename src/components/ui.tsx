@@ -163,3 +163,37 @@ export function Segmented({
     </nav>
   );
 }
+
+/**
+ * "Página 2 de 7 · Anterior · Seguinte" under a long list. `href(page)` keeps
+ * the list's search and filter in the link.
+ */
+export function Pager({ page, total, perPage, href }: { page: number; total: number; perPage: number; href: (page: number) => string }) {
+  const pages = Math.max(1, Math.ceil(total / perPage));
+  if (pages <= 1) return null;
+  const first = (page - 1) * perPage + 1;
+  const last = Math.min(page * perPage, total);
+  return (
+    <nav aria-label="Páginas" className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-3 text-[13px]">
+      <span className="text-ink-3 tabular">
+        {first}–{last} de {total} · página {page} de {pages}
+      </span>
+      <span className="flex gap-4">
+        {page > 1 ? (
+          <Link href={href(page - 1)} className="font-semibold text-rio">
+            ← Anterior
+          </Link>
+        ) : (
+          <span className="text-ink-3">← Anterior</span>
+        )}
+        {page < pages ? (
+          <Link href={href(page + 1)} className="font-semibold text-rio">
+            Seguinte →
+          </Link>
+        ) : (
+          <span className="text-ink-3">Seguinte →</span>
+        )}
+      </span>
+    </nav>
+  );
+}

@@ -1,8 +1,9 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
-import { computeOutcome, isValidGrade, type GradingRules } from "@/lib/grading";
+import { computeFor, EPOCH_RANK, isPassing, isValidGrade, type Epoch, type GradeResult, type GradingRules } from "@/lib/grading";
+import { recordAudit } from "@/lib/audit";
 import { EPOCH_LABEL } from "@/lib/locale";
 import { can, canAny } from "@/lib/permissions";
 import { absenceExclusions } from "./attendance";
@@ -25,6 +26,10 @@ import { courseInScope, isCourseInScope } from "./scope";
  *   justification lifts it; validated and published pautas keep it as it was.
  * - Students read grades exclusively through `student.ts`, which filters on
  *   status = 'publicada'.
+ * - Recurso and época especial pautas are opened by the Secretaria once the
+ *   época normal pauta is published, for the students admitted to them (see
+ *   openResitSheet). Only those students are on them, with the época normal's
+ *   avaliação contínua carried over; the docente enters the exam only.
  */
 
 export class WorkflowError extends Error {}
@@ -79,6 +84,18 @@ async function enrolledStudentIds(db: DB, tenantId: string, offeringId: string) 
   return new Set(rows.map((r) => r.studentId));
 }
 
+/** Who is on the pauta: everyone enrolled for the época normal; the admitted students (their grade rows) for a resit. */
+async function rosterIds(db: DB, tenantId: string, sheet: { id: string; epoch: Epoch }, offeringId: string) {
+  if (sheet.epoch === "normal") return enrolledStudentIds(db, tenantId, offeringId);
+  const rows = await db
+    .select({ studentId: grades.studentId })
+    .from(grades)
+    .where(and(eq(grades.tenantId, tenantId), eq(grades.gradeSheetId, sheet.id)));
+  return new Set(rows.map((r) => r.studentId));
+}
+
+const NO_EXCLUSIONS = new Map<string, { rate: number }>();
+
 export type GradeEntry = {
   studentId: string;
   continuous: number | null;
@@ -102,11 +119,14 @@ export async function saveGrades(viewer: Viewer, sheetId: string, entries: Grade
   }
 
   const { rules } = await resolveScheme(db, viewer.tenantId, offeringId);
-  const enrolled = await enrolledStudentIds(db, viewer.tenantId, offeringId);
-  const excluded = await absenceExclusions(db, viewer.tenantId, offeringId);
+  const resit = sheet.epoch !== "normal";
+  const enrolled = await rosterIds(db, viewer.tenantId, sheet, offeringId);
+  const excluded = resit ? NO_EXCLUSIONS : await absenceExclusions(db, viewer.tenantId, offeringId);
 
   for (const e of entries) {
-    if (!enrolled.has(e.studentId)) throw new WorkflowError("Estudante não inscrito nesta disciplina.");
+    if (!enrolled.has(e.studentId)) {
+      throw new WorkflowError(resit ? "Estudante não admitido a esta época." : "Estudante não inscrito nesta disciplina.");
+    }
     for (const v of [e.continuous, e.exam]) {
       if (v !== null && !isValidGrade(v, rules)) {
         throw new WorkflowError(`As notas devem estar entre ${rules.scaleMin} e ${rules.scaleMax}.`);
@@ -128,6 +148,9 @@ export async function saveGrades(viewer: Viewer, sheetId: string, entries: Grade
         (f) => (prev ? prev[f] : f === "examAbsent" ? false : null) !== e[f],
       );
       if (changes.length === 0) continue;
+      if (resit && changes.includes("continuous")) {
+        throw new WorkflowError("Nesta época só se lança o exame: a avaliação contínua é a da época normal.");
+      }
 
       const excludedForAbsence = excluded.has(e.studentId);
       if (excludedForAbsence && (changes.includes("exam") || changes.includes("examAbsent")) && (e.exam !== null || e.examAbsent)) {
@@ -139,7 +162,7 @@ export async function saveGrades(viewer: Viewer, sheetId: string, entries: Grade
         throw new WorkflowError("Indique o motivo da alteração de notas já lançadas.");
       }
 
-      const outcome = computeOutcome({ ...e, excludedForAbsence }, rules);
+      const outcome = computeFor(sheet.epoch, { ...e, excludedForAbsence }, rules);
       const values = {
         continuous: e.continuous,
         exam: e.examAbsent ? null : e.exam,
@@ -201,17 +224,29 @@ async function transition(
  * returns the pending count. Students excluded for absences who have no grade
  * yet get one ("excluido"), so the pauta lists them and can be submitted.
  */
-async function recompute(db: DB, tenantId: string, sheetId: string, offeringId: string, rules: GradingRules) {
+async function recompute(db: DB, tenantId: string, sheetId: string, offeringId: string, rules: GradingRules, epoch: Epoch = "normal") {
   const rows = await db
     .select()
     .from(grades)
     .where(and(eq(grades.tenantId, tenantId), eq(grades.gradeSheetId, sheetId)));
+  if (epoch !== "normal") {
+    // A resit: only the admitted students, no attendance exclusions.
+    let pending = 0;
+    for (const g of rows) {
+      const o = computeFor(epoch, g, rules);
+      if (o.result === "pendente") pending++;
+      if (o.final !== g.final || o.result !== g.result) {
+        await db.update(grades).set({ final: o.final, result: o.result }).where(eq(grades.id, g.id));
+      }
+    }
+    return { pending, total: rows.length };
+  }
   const excluded = await absenceExclusions(db, tenantId, offeringId);
   const enrolled = await enrolledStudentIds(db, tenantId, offeringId);
   let pending = 0;
   for (const g of rows) {
     const excludedForAbsence = excluded.has(g.studentId);
-    const o = computeOutcome({ ...g, excludedForAbsence }, rules);
+    const o = computeFor("normal", { ...g, excludedForAbsence }, rules);
     if (o.result === "pendente") pending++;
     if (o.final !== g.final || o.result !== g.result || excludedForAbsence !== g.excludedForAbsence) {
       await db.update(grades).set({ final: o.final, result: o.result, excludedForAbsence }).where(eq(grades.id, g.id));
@@ -247,8 +282,8 @@ export async function submitSheet(viewer: Viewer, sheetId: string) {
     throw new WorkflowError("Só é possível submeter pautas em lançamento ou devolvidas.");
   }
   const { rules } = await resolveScheme(db, viewer.tenantId, offeringId);
-  const enrolled = await enrolledStudentIds(db, viewer.tenantId, offeringId);
-  const { pending, total } = await recompute(db, viewer.tenantId, sheetId, offeringId, rules);
+  const enrolled = await rosterIds(db, viewer.tenantId, sheet, offeringId);
+  const { pending, total } = await recompute(db, viewer.tenantId, sheetId, offeringId, rules, sheet.epoch);
   if (total < enrolled.size || pending > 0) {
     throw new WorkflowError("Lance as notas de todos os estudantes antes de submeter a pauta.");
   }
@@ -299,7 +334,7 @@ export async function validateSheet(viewer: Viewer, sheetId: string) {
   await assertSheetInScope(db, viewer, courseId);
   if (sheet.status !== "submetida") throw new WorkflowError("Só é possível validar pautas submetidas.");
   const scheme = await resolveScheme(db, viewer.tenantId, offeringId);
-  const { pending } = await recompute(db, viewer.tenantId, sheetId, offeringId, scheme.rules);
+  const { pending } = await recompute(db, viewer.tenantId, sheetId, offeringId, scheme.rules, sheet.epoch);
   if (pending > 0) throw new WorkflowError("A pauta tem notas por lançar.");
   await transition(db, viewer, sheetId, "validacao", {
     status: "validada",
@@ -424,6 +459,8 @@ export async function getSheetDetail(viewer: Viewer, sheetId: string) {
       and(
         eq(schema.offeringEnrollments.tenantId, viewer.tenantId),
         eq(schema.offeringEnrollments.offeringId, offeringId),
+        // A resit lists only the students admitted to it.
+        sheet.epoch === "normal" ? undefined : isNotNull(grades.id),
       ),
     )
     .orderBy(asc(schema.users.fullName));
@@ -442,7 +479,7 @@ export async function getSheetDetail(viewer: Viewer, sheetId: string) {
   const scheme = await sheetScheme(db, viewer.tenantId, offeringId, sheet);
   // Until validation, exclusions follow the attendance as it stands; after it, the pauta keeps what was validated.
   const live = sheet.status === "rascunho" || sheet.status === "devolvida" || sheet.status === "submetida";
-  const exclusions = live ? await absenceExclusions(db, viewer.tenantId, offeringId) : null;
+  const exclusions = sheet.epoch !== "normal" ? NO_EXCLUSIONS : live ? await absenceExclusions(db, viewer.tenantId, offeringId) : null;
   const rosterWithAttendance = roster.map((r) => {
     const ex = exclusions?.get(r.studentId);
     return {
@@ -500,4 +537,173 @@ export async function listAllSheets(viewer: Viewer) {
     .leftJoin(schema.users, eq(schema.users.id, lecturers.userId))
     .where(and(eq(gradeSheets.tenantId, viewer.tenantId), courseInScope(viewer, schema.courses.id)))
     .orderBy(desc(gradeSheets.submittedAt), asc(schema.disciplines.name));
+}
+
+/* ───────────── Recurso and época especial ───────────── */
+
+
+export type ResitCandidate = {
+  studentId: string;
+  number: string;
+  name: string;
+  /** The result in force: the latest published epoch's. */
+  result: GradeResult;
+  final: number | null;
+  epoch: Epoch;
+};
+
+/**
+ * For a published época normal pauta: the recurso and época especial pautas
+ * already opened, and who may sit each. Recurso: students who failed the
+ * normal exam or missed it (not those excluded, exempted or passed).
+ * Especial: anyone not yet passed after the latest published epoch, chosen by
+ * the Secretaria (finalists, special statutes).
+ */
+export async function getResitOptions(viewer: Viewer, sheetId: string) {
+  if (!canAny(viewer, ["pautas.validar", "pautas.publicar"])) throw new WorkflowError("Sem permissão.");
+  const db = await getDb();
+  const { sheet, offeringId, courseId } = await loadSheet(db, viewer, sheetId);
+  await assertSheetInScope(db, viewer, courseId);
+  if (sheet.epoch !== "normal" || sheet.status !== "publicada") return null;
+
+  const sheets = await db
+    .select({ id: gradeSheets.id, epoch: gradeSheets.epoch, status: gradeSheets.status })
+    .from(gradeSheets)
+    .where(and(eq(gradeSheets.tenantId, viewer.tenantId), eq(gradeSheets.offeringId, offeringId)));
+  const rows = await db
+    .select({
+      studentId: grades.studentId,
+      number: schema.students.studentNumber,
+      name: schema.users.fullName,
+      result: grades.result,
+      final: grades.final,
+      epoch: gradeSheets.epoch,
+    })
+    .from(grades)
+    .innerJoin(gradeSheets, eq(gradeSheets.id, grades.gradeSheetId))
+    .innerJoin(schema.students, eq(schema.students.id, grades.studentId))
+    .innerJoin(schema.users, eq(schema.users.id, schema.students.userId))
+    .where(and(eq(gradeSheets.tenantId, viewer.tenantId), eq(gradeSheets.offeringId, offeringId), eq(gradeSheets.status, "publicada")))
+    .orderBy(asc(schema.users.fullName));
+
+  const latest = new Map<string, ResitCandidate>();
+  for (const r of rows) {
+    const prev = latest.get(r.studentId);
+    if (!prev || EPOCH_RANK[r.epoch] > EPOCH_RANK[prev.epoch]) latest.set(r.studentId, r);
+  }
+  const onSheet = async (id: string | undefined) =>
+    id
+      ? new Set((await db.select({ id: grades.studentId }).from(grades).where(eq(grades.gradeSheetId, id))).map((g) => g.id))
+      : new Set<string>();
+  const recursoSheet = sheets.find((x) => x.epoch === "recurso") ?? null;
+  const especialSheet = sheets.find((x) => x.epoch === "especial") ?? null;
+  const [onRecurso, onEspecial] = await Promise.all([onSheet(recursoSheet?.id), onSheet(especialSheet?.id)]);
+
+  const normal = rows.filter((r) => r.epoch === "normal");
+  return {
+    recurso: {
+      sheet: recursoSheet,
+      admitted: recursoSheet
+        ? normal.filter((r) => onRecurso.has(r.studentId))
+        : normal.filter((r) => r.result === "reprovado" || r.result === "faltou"),
+    },
+    especial: {
+      sheet: especialSheet,
+      admitted: normal.filter((r) => onEspecial.has(r.studentId)).map((r) => latest.get(r.studentId)!),
+      candidates: especialSheet ? [] : [...latest.values()].filter((r) => !isPassing(r.result)),
+    },
+  };
+}
+
+/**
+ * Open the recurso (everyone admitted) or época especial (the students
+ * chosen) pauta of a published época normal pauta. The docente is told, and
+ * so is each admitted student. Returns the new pauta's id.
+ */
+export async function openResitSheet(viewer: Viewer, normalSheetId: string, epoch: "recurso" | "especial", studentIds: string[] = []) {
+  if (!can(viewer, "pautas.validar")) throw new WorkflowError("Sem permissão para abrir pautas.");
+  const options = await getResitOptions(viewer, normalSheetId);
+  if (!options) throw new WorkflowError("A pauta da época normal tem de estar publicada.");
+  if (options[epoch].sheet) throw new WorkflowError(`A pauta da ${EPOCH_LABEL[epoch].toLowerCase()} já foi aberta.`);
+  let admitted: ResitCandidate[];
+  if (epoch === "recurso") {
+    admitted = options.recurso.admitted;
+  } else {
+    const chosen = new Set(studentIds);
+    admitted = options.especial.candidates.filter((c) => chosen.has(c.studentId));
+    if (admitted.length !== chosen.size) throw new WorkflowError("Só podem ir à época especial estudantes que ainda não tiveram aprovação.");
+  }
+  if (!admitted.length) {
+    throw new WorkflowError(epoch === "recurso" ? "Nenhum estudante reprovou ou faltou ao exame: não há recurso." : "Escolha os estudantes admitidos à época especial.");
+  }
+
+  const db = await getDb();
+  const { offeringId, lecturerUserId } = await loadSheet(db, viewer, normalSheetId);
+  const scheme = await resolveScheme(db, viewer.tenantId, offeringId);
+  const normalGrades = new Map(
+    (await db.select({ studentId: grades.studentId, continuous: grades.continuous }).from(grades).where(eq(grades.gradeSheetId, normalSheetId))).map((g) => [
+      g.studentId,
+      g.continuous,
+    ]),
+  );
+  const t = await sheetTitle(db, normalSheetId);
+  const label = EPOCH_LABEL[epoch].toLowerCase();
+
+  const sheetId = await db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(gradeSheets)
+      .values({ tenantId: viewer.tenantId, offeringId, epoch, status: "rascunho", gradingSchemeId: scheme.id })
+      .onConflictDoNothing()
+      .returning({ id: gradeSheets.id });
+    if (!created) throw new WorkflowError(`A pauta da ${label} já foi aberta.`);
+    await tx.insert(grades).values(
+      admitted.map((a) => ({
+        tenantId: viewer.tenantId,
+        gradeSheetId: created.id,
+        studentId: a.studentId,
+        continuous: normalGrades.get(a.studentId) ?? null,
+        result: "pendente" as const,
+      })),
+    );
+    const students = await tx
+      .select({ userId: schema.students.userId })
+      .from(schema.students)
+      .where(inArray(schema.students.id, admitted.map((a) => a.studentId)));
+    await tx.insert(schema.notifications).values([
+      ...students.map((st) => ({
+        tenantId: viewer.tenantId,
+        userId: st.userId,
+        kind: "notas" as const,
+        title: `Admitido(a) à ${label}: ${t?.name ?? "disciplina"}`,
+        body: `Pode fazer o exame da ${label} de ${t?.name ?? "disciplina"}. Consulte a data em Horário.`,
+        href: "/estudante/horario",
+      })),
+      ...(lecturerUserId
+        ? [
+            {
+              tenantId: viewer.tenantId,
+              userId: lecturerUserId,
+              kind: "notas" as const,
+              title: `Pauta da ${label} aberta: ${t?.name ?? ""}`,
+              body: `${admitted.length} ${admitted.length === 1 ? "estudante admitido" : "estudantes admitidos"} (turma ${t?.classCode ?? ""}). Lance as notas do exame.`,
+              href: `/docente/pautas/${created.id}`,
+            },
+          ]
+        : []),
+    ]);
+    await recordAudit(
+      {
+        tenantId: viewer.tenantId,
+        actorUserId: viewer.userId,
+        action: "pauta.aberta",
+        entityType: "pauta",
+        entityId: created.id,
+        summary: `Abriu a pauta da ${label} de ${t?.name ?? ""} (${t?.classCode ?? ""}) com ${admitted.length} ${admitted.length === 1 ? "estudante" : "estudantes"}`,
+        metadata: { epoch, students: admitted.map((a) => a.number) },
+      },
+      tx,
+    );
+    return created.id;
+  });
+  return sheetId;
 }

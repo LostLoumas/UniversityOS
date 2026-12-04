@@ -127,6 +127,27 @@
       "when": 1796388559455,
       "tag": "0017_frozen_pauta_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796389271109,
+      "tag": "0018_session_idle_timeout",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796389439564,
+      "tag": "0019_audit_append_only",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796389850858,
+      "tag": "0020_resit_rule",
+      "breakpoints": true
     }
   ]
 }

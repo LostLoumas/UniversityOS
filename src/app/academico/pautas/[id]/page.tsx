@@ -2,15 +2,16 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { requirePermission } from "@/lib/auth";
-import { getSheetDetail, WorkflowError } from "@/lib/dal/grade-workflow";
+import { getResitOptions, getSheetDetail, WorkflowError } from "@/lib/dal/grade-workflow";
 import { Card, CardHeader, GradeValue, PageHeader, ResultPill, Stat } from "@/components/ui";
 import { AuditLog, WorkflowTrack } from "@/components/sheet-parts";
 import { GradeRuler } from "@/components/grade-ruler";
 import { RulesNote } from "@/components/grades-table";
-import { computeOutcome, isPassing } from "@/lib/grading";
+import { computeFor, isPassing } from "@/lib/grading";
 import { formatRate } from "@/lib/attendance";
 import { EPOCH_LABEL, formatDateTime } from "@/lib/locale";
 import { ReviewActions } from "./review-actions";
+import { ResitPanel } from "./resit-panel";
 import { can } from "@/lib/permissions";
 
 export const metadata = { title: "Rever pauta" };
@@ -29,7 +30,8 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
   // Recompute with the rules the pauta is judged by (the regulation in force until validation, then the ones frozen on it)
   // and the attendance in force, so reviewers see exactly what will be published.
   const rows = roster.map((r) => {
-    const o = computeOutcome(
+    const o = computeFor(
+      sheet.epoch,
       {
         continuous: r.grade?.continuous ?? null,
         exam: r.grade?.exam ?? null,
@@ -94,8 +96,8 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
                 <tr>
                   <th>N.º</th>
                   <th>Estudante</th>
-                  <th className="text-right">Avaliação</th>
-                  <th className="text-right">Exame</th>
+                  <th className="text-right">{sheet.epoch === "normal" ? "Avaliação" : "Avaliação (normal)"}</th>
+                  <th className="text-right">{sheet.epoch === "normal" ? "Exame" : `Exame (${sheet.epoch})`}</th>
                   <th className="text-right">Final</th>
                   <th className="w-[120px]" aria-label="Régua" />
                   <th>Estado</th>
@@ -140,7 +142,15 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
           </div>
         </Card>
       </div>
-      <RulesNote rules={rules} frozen={scheme.frozen} />
+      <RulesNote rules={rules} frozen={scheme.frozen} epoch={sheet.epoch} name={scheme.name} />
+      {sheet.epoch === "normal" && sheet.status === "publicada" && can(viewer, "pautas.validar") && (
+        <ResitOptions viewer={viewer} sheetId={sheet.id} />
+      )}
     </>
   );
+}
+
+async function ResitOptions({ viewer, sheetId }: { viewer: Parameters<typeof getResitOptions>[0]; sheetId: string }) {
+  const options = await getResitOptions(viewer, sheetId);
+  return options ? <ResitPanel sheetId={sheetId} options={options} /> : null;
 }

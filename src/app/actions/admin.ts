@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { ALL_PORTALS, revalidatePortals } from "@/lib/revalidate";
 import { requirePermission } from "@/lib/auth";
 import {
   AdminError,
@@ -159,6 +160,7 @@ export async function saveInstitutionAction(_: FormState, form: FormData): Promi
     });
   }, "Definições guardadas.");
   if (result.ok && changed.length === 0) return { ok: "Nada a alterar.", at: Date.now() };
-  if (result.ok) revalidatePath("/", "layout");
+  // The institution's name, fee and attendance rules show in every portal and on the public document check.
+  if (result.ok) revalidatePortals(ALL_PORTALS, ["/verificar"]);
   return result;
 }

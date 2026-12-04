@@ -48,6 +48,8 @@ export async function applyFeeRules(tenantId: string, opts: Options = {}, conn?:
     eq(s.invoices.tenantId, tenantId),
     inArray(s.invoices.status, [...OPEN]),
     opts.studentId ? eq(s.invoices.studentId, opts.studentId) : undefined,
+    // Only students still studying: a suspended, annulled or finished matrícula gets no reminders or late fees.
+    sql`exists (select 1 from students st where st.id = ${s.invoices.studentId} and st.status in ('matriculado', 'inscrito'))`,
   ];
 
   /* Reminders */

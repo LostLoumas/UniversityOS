@@ -11,6 +11,7 @@
     "test:e2e": "next build && playwright test",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
+    "db:migrate": "node scripts/migrate.mjs",
     "db:reset": "node -e \"require('fs').rmSync('.data/pglite',{recursive:true,force:true})\""
   },
   "dependencies": {

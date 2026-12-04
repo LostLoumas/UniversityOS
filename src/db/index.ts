@@ -1,14 +1,12 @@
 import "server-only";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as schema from "./schema";
-import { assertProductionConfig } from "@/lib/config";
+import { assertProductionConfig, migrateOnStart } from "@/lib/config";
+import { latestMigration, migrationStatus, MIGRATIONS } from "./migrations";
 import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 
 export type DB = PgDatabase<PgQueryResultHKT, typeof schema>;
-
-const MIGRATIONS = path.join(process.cwd(), "drizzle");
 
 /**
  * Database connection.
@@ -17,9 +15,11 @@ const MIGRATIONS = path.join(process.cwd(), "drizzle");
  * - Without it, runs an embedded PostgreSQL (PGlite) stored in `.data/pglite`,
  *   so the project runs locally with no database server to install.
  *
- * Migrations run on first use; an empty database is seeded with demo data.
- * In production the embedded database is only allowed with DEMO_MODE=true
- * (see `assertProductionConfig`).
+ * The embedded database migrates on first use and an empty one is seeded with
+ * demo data; it is only allowed in production with DEMO_MODE=true (see
+ * `assertProductionConfig`). PostgreSQL in production is migrated by the
+ * deploy (`npm run db:migrate`): the app refuses to start on a database that
+ * is behind, unless MIGRATE_ON_START=true (see `migrateOnStart`).
  */
 async function connect(): Promise<DB> {
   // A production portal without its database would otherwise run on the demo
@@ -32,7 +32,16 @@ async function connect(): Promise<DB> {
     const db = drizzle(new Pool({ connectionString: process.env.DATABASE_URL }), {
       schema,
     });
-    await migrate(db, { migrationsFolder: MIGRATIONS });
+    if (migrateOnStart()) {
+      await migrate(db, { migrationsFolder: MIGRATIONS });
+    } else {
+      const status = await migrationStatus(db);
+      if (!status.upToDate) {
+        throw new Error(
+          `UniversityOS cannot start: the database is missing migrations (latest is ${status.expected}). Run \`npm run db:migrate\` as part of the deploy, then start the app.`,
+        );
+      }
+    }
     return db as unknown as DB;
   }
 
@@ -64,23 +73,13 @@ const DEMO_REVISION = "rooms-3";
 
 const globalForDb = globalThis as unknown as { __universityDb?: Promise<DB>; __universityDbMigrations?: string };
 
-/** Tag of the newest migration on disk, e.g. "0001_student_registration". */
-function latestMigration() {
-  try {
-    const journal = JSON.parse(readFileSync(path.join(MIGRATIONS, "meta", "_journal.json"), "utf8"));
-    return String(journal.entries.at(-1)?.tag ?? "");
-  } catch {
-    return "";
-  }
-}
-
 export function getDb(): Promise<DB> {
   // The connection outlives hot reloads in development. When a new migration
   // appears while `next dev` is running, reconnect so it is applied, instead
   // of running new code against the old tables. A new DEMO_REVISION does the
   // same for the demo data.
   if (process.env.NODE_ENV !== "production") {
-    const latest = `${latestMigration()}+${DEMO_REVISION}`;
+    const latest = `${latestMigration()?.tag ?? ""}+${DEMO_REVISION}`;
     if (globalForDb.__universityDbMigrations !== latest) {
       globalForDb.__universityDbMigrations = latest;
       const previous = globalForDb.__universityDb;

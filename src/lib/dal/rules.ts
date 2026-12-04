@@ -18,6 +18,7 @@ export function rulesFromScheme(s: SchemeRow): GradingRules {
     examMin: s.examMin,
     rounding: s.rounding,
     decimals: s.decimals,
+    resitRule: s.resitRule,
   };
 }
 

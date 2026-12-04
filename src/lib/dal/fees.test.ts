@@ -73,6 +73,20 @@ describe("payment reminders and late fees", () => {
     expect(await applyFeeRules(inst.id, { today: "2027-02-01" })).toEqual({ reminders: 0, lateFees: 0 });
   });
 
+  it("leave alone a student whose matrícula is suspended, annulled or concluded", async () => {
+    const { db, inst, setSettings } = await setup();
+    const [other] = await db.select().from(schema.students).limit(2).offset(1);
+    await setSettings({ paymentReminderDays: 30, lateFeePercent: 10, lateFeeFrom: "2026-10-01" });
+    for (const status of ["suspenso", "anulado", "concluido"] as const) {
+      await db.update(schema.students).set({ status }).where(eq(schema.students.id, other.id));
+      expect(await applyFeeRules(inst.id, { studentId: other.id, today: "2026-12-11" })).toEqual({ reminders: 0, lateFees: 0 });
+    }
+    await db.update(schema.students).set({ status: "matriculado" }).where(eq(schema.students.id, other.id));
+    const back = await applyFeeRules(inst.id, { studentId: other.id, today: "2026-12-11" });
+    expect(back.lateFees).toBeGreaterThan(0);
+    await setSettings({ paymentReminderDays: 0, lateFeePercent: 0, lateFeeFrom: null });
+  });
+
   it("follow what the Tesouraria records: nothing for a paid or cancelled charge, the rest for a partly paid one", async () => {
     const { db, inst, setSettings } = await setup();
     const [u] = await db.select().from(schema.users).where(eq(schema.users.email, "tesouraria@unipalanca.test"));

@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, ilike, inArray, isNull, like, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, ilike, inArray, isNull, like, ne, not, or, sql } from "drizzle-orm";
 import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { hashPassword } from "@/lib/password";
@@ -235,6 +235,53 @@ export async function createActivation(tx: Tx, tenantId: string, userId: string,
 }
 
 /**
+ * A year's charges from the course's fee plan: the matrícula, then one propina
+ * per month of the plan from this month on (earlier months are not charged).
+ * References are unique per student and year (matrícula) or month (propina).
+ */
+export function feeInvoices(o: {
+  tenantId: string;
+  studentId: string;
+  studentNumber: string;
+  ay: { id: string; label: string };
+  plan: typeof s.feePlans.$inferSelect;
+  thisMonth: string;
+  enrollmentDue: string;
+}): (typeof s.invoices.$inferInsert)[] {
+  const { tenantId, studentId, studentNumber, ay, plan } = o;
+  const invoices: (typeof s.invoices.$inferInsert)[] = [
+    {
+      tenantId,
+      studentId,
+      academicYearId: ay.id,
+      kind: "matricula",
+      description: `Matrícula ${ay.label}`,
+      reference: `M${ay.label.slice(0, 4)}${studentNumber}`,
+      amountCents: plan.enrollmentFeeCents,
+      dueDate: o.enrollmentDue,
+    },
+  ];
+  const [fy, fm] = plan.firstMonth.split("-").map(Number);
+  for (let i = 0; i < plan.instalments; i++) {
+    const y = fy + Math.floor((fm - 1 + i) / 12);
+    const m = ((fm - 1 + i) % 12) + 1;
+    const ym = `${y}-${String(m).padStart(2, "0")}`;
+    if (ym < o.thisMonth) continue;
+    invoices.push({
+      tenantId,
+      studentId,
+      academicYearId: ay.id,
+      kind: "propina",
+      description: `Propina — ${MONTHS[m - 1]} ${y}`,
+      reference: `P${ym.replace("-", "")}${studentNumber}`,
+      amountCents: plan.monthlyFeeCents,
+      dueDate: `${ym}-${String(Math.min(plan.dueDay, 28)).padStart(2, "0")}`,
+    });
+  }
+  return invoices;
+}
+
+/**
  * Register students in one transaction: all rows are saved, or none.
  * Creates the user (no password), student record, annual enrollment,
  * discipline enrollments for the turma, invoices from the fee plan
@@ -366,36 +413,7 @@ export async function registerStudents(
       let invoicesCreated = 0;
       const plan = plans.get(course.id);
       if (opts.generateFees && plan) {
-        const invoices: (typeof s.invoices.$inferInsert)[] = [
-          {
-            tenantId,
-            studentId: student.id,
-            academicYearId: ay.id,
-            kind: "matricula",
-            description: `Matrícula ${ay.label}`,
-            reference: `M${ay.label.slice(0, 4)}${studentNumber}`,
-            amountCents: plan.enrollmentFeeCents,
-            dueDate: enrollmentDue,
-          },
-        ];
-        const [fy, fm] = plan.firstMonth.split("-").map(Number);
-        for (let i = 0; i < plan.instalments; i++) {
-          const y = fy + Math.floor((fm - 1 + i) / 12);
-          const m = ((fm - 1 + i) % 12) + 1;
-          const ym = `${y}-${String(m).padStart(2, "0")}`;
-          // Months before the registration month are not charged.
-          if (ym < thisMonth) continue;
-          invoices.push({
-            tenantId,
-            studentId: student.id,
-            academicYearId: ay.id,
-            kind: "propina",
-            description: `Propina — ${MONTHS[m - 1]} ${y}`,
-            reference: `P${ym.replace("-", "")}${studentNumber}`,
-            amountCents: plan.monthlyFeeCents,
-            dueDate: `${ym}-${String(Math.min(plan.dueDay, 28)).padStart(2, "0")}`,
-          });
-        }
+        const invoices = feeInvoices({ tenantId, studentId: student.id, studentNumber, ay, plan, thisMonth, enrollmentDue });
         await tx.insert(s.invoices).values(invoices);
         invoicesCreated = invoices.length;
       }
@@ -605,42 +623,73 @@ export async function activateAccount(
 
 /* ───────────── Read models for the Secretaria ───────────── */
 
-export async function listStudents(viewer: Viewer, q = "") {
+/** Students per page in the Secretaria's list. */
+export const STUDENTS_PER_PAGE = 50;
+
+export type StudentFilter = "todos" | "por_activar" | "por_renovar" | "inactivos";
+
+/**
+ * The Secretaria's list of students, newest first, a page at a time.
+ * "por_renovar": an active matrícula with no enrolment in the current academic year.
+ */
+export async function listStudents(viewer: Viewer, opts: { q?: string; filter?: StudentFilter; page?: number } = {}) {
   assertRegistrar(viewer);
   const db = await getDb();
-  const term = q.trim();
-  return db
-    .select({
-      studentId: s.students.id,
-      studentNumber: s.students.studentNumber,
-      fullName: s.users.fullName,
-      biNumber: s.users.biNumber,
-      course: s.courses.name,
-      yearOfStudy: s.students.currentYearOfStudy,
-      classCode: s.classGroups.code,
-      status: s.students.status,
-      activated: sql<boolean>`${s.users.passwordHash} is not null`,
-      registeredAt: s.students.registeredAt,
-    })
-    .from(s.students)
-    .innerJoin(s.users, eq(s.users.id, s.students.userId))
-    .innerJoin(s.courses, eq(s.courses.id, s.students.courseId))
-    .leftJoin(s.classGroups, eq(s.classGroups.id, s.students.classGroupId))
-    .where(
-      and(
-        eq(s.students.tenantId, viewer.tenantId),
-        courseInScope(viewer, s.students.courseId),
-        term
-          ? or(
-              ilike(s.users.fullName, `%${term}%`),
-              ilike(s.students.studentNumber, `${term}%`),
-              ilike(s.users.biNumber, `${term}%`),
-            )
-          : undefined,
-      ),
-    )
-    .orderBy(desc(s.students.registeredAt), asc(s.users.fullName))
-    .limit(200);
+  const term = (opts.q ?? "").trim();
+  const filter = opts.filter ?? "todos";
+  const page = Math.max(1, Math.floor(opts.page ?? 1));
+  const [year] = await db
+    .select({ id: s.academicYears.id, label: s.academicYears.label })
+    .from(s.academicYears)
+    .where(and(eq(s.academicYears.tenantId, viewer.tenantId), eq(s.academicYears.isCurrent, true)));
+  const active = inArray(s.students.status, ["matriculado", "inscrito"]);
+  const where = and(
+    eq(s.students.tenantId, viewer.tenantId),
+    courseInScope(viewer, s.students.courseId),
+    term
+      ? or(
+          ilike(s.users.fullName, `%${term}%`),
+          ilike(s.students.studentNumber, `${term}%`),
+          ilike(s.users.biNumber, `${term}%`),
+        )
+      : undefined,
+    filter === "por_activar" ? isNull(s.users.passwordHash) : undefined,
+    filter === "por_renovar"
+      ? year
+        ? and(active, sql`not exists (select 1 from ${s.enrollments} e where e.student_id = ${s.students.id} and e.academic_year_id = ${year.id})`)
+        : sql`false`
+      : undefined,
+    filter === "inactivos" ? not(active) : undefined,
+  );
+  const [rows, [{ total }]] = await Promise.all([
+    db
+      .select({
+        studentId: s.students.id,
+        studentNumber: s.students.studentNumber,
+        fullName: s.users.fullName,
+        biNumber: s.users.biNumber,
+        course: s.courses.name,
+        yearOfStudy: s.students.currentYearOfStudy,
+        classCode: s.classGroups.code,
+        status: s.students.status,
+        activated: sql<boolean>`${s.users.passwordHash} is not null`,
+        registeredAt: s.students.registeredAt,
+      })
+      .from(s.students)
+      .innerJoin(s.users, eq(s.users.id, s.students.userId))
+      .innerJoin(s.courses, eq(s.courses.id, s.students.courseId))
+      .leftJoin(s.classGroups, eq(s.classGroups.id, s.students.classGroupId))
+      .where(where)
+      .orderBy(desc(s.students.registeredAt), asc(s.users.fullName), asc(s.students.id))
+      .limit(STUDENTS_PER_PAGE)
+      .offset((page - 1) * STUDENTS_PER_PAGE),
+    db
+      .select({ total: count() })
+      .from(s.students)
+      .innerJoin(s.users, eq(s.users.id, s.students.userId))
+      .where(where),
+  ]);
+  return { rows, total, page, perPage: STUDENTS_PER_PAGE, academicYear: year?.label ?? null };
 }
 
 export async function getStudentForSecretaria(viewer: Viewer, studentId: string) {

@@ -3,7 +3,7 @@ import { cache } from "react";
 import { and, asc, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
-import { DEFAULT_RULES, isPassing, type GradeResult } from "@/lib/grading";
+import { DEFAULT_RULES, EPOCH_RANK, isPassing, type GradeResult } from "@/lib/grading";
 import { daysUntil, todayInLuanda } from "@/lib/locale";
 import { rulesFromScheme, sheetScheme } from "./rules";
 import { applyFeeRules } from "./fees";
@@ -122,7 +122,7 @@ export type PublishedGrade = {
 
 /**
  * All published grades for the student. When a discipline has both a normal
- * and a recurso pauta published, the later epoch is the one in force.
+ * and a recurso (or época especial) pauta published, the later epoch is the one in force.
  */
 export const getPublishedGrades = cache(async (viewer: Viewer): Promise<PublishedGrade[]> => {
   const { studentId } = await getStudentProfile(viewer);
@@ -161,11 +161,10 @@ export async function publishedGradesOf(db: DB, tenantId: string, studentId: str
     .where(and(eq(s.grades.tenantId, tenantId), eq(s.grades.studentId, studentId), PUBLISHED))
     .orderBy(desc(s.academicYears.startsOn), desc(s.semesters.number), asc(s.disciplines.name));
 
-  const rank = { normal: 0, especial: 1, recurso: 2 } as const;
   const byOffering = new Map<string, PublishedGrade>();
   for (const r of rows) {
     const prev = byOffering.get(r.offeringId);
-    if (!prev || rank[r.epoch] > rank[prev.epoch]) byOffering.set(r.offeringId, r);
+    if (!prev || EPOCH_RANK[r.epoch] > EPOCH_RANK[prev.epoch]) byOffering.set(r.offeringId, r);
   }
   return [...byOffering.values()];
 }

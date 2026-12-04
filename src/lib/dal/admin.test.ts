@@ -144,7 +144,7 @@ describe("roles and permissions", () => {
     const db = await getDb();
     await expect(setUserStatus(admin, lecturer.userId, "suspenso")).rejects.toThrow(/motivo/);
     await setUserStatus(admin, lecturer.userId, "suspenso", "Fim de contrato");
-    expect((await listUsers(admin, "suspensos")).map((u) => u.id)).toContain(lecturer.userId);
+    expect((await listUsers(admin, "suspensos")).rows.map((u) => u.id)).toContain(lecturer.userId);
     await expect(issueAccessCode(admin, lecturer.userId)).rejects.toThrow(/Reactive/);
     await setUserStatus(admin, lecturer.userId, "activo");
     const [u] = await db.select().from(schema.users).where(eq(schema.users.id, lecturer.userId));
@@ -286,7 +286,7 @@ describe("âmbito (faculty or course scope)", () => {
     await expect(validateSheet(scoped, submitted.id)).rejects.toThrow(/âmbito/);
     await expect(getSheetDetail(scoped, submitted.id)).rejects.toThrow(/âmbito/);
     // Students and courses: only Direito.
-    expect(await listStudents(scoped)).toEqual([]);
+    expect((await listStudents(scoped)).rows).toEqual([]);
     expect((await getRegistrationContext(scoped)).courses.map((c) => c.id)).toEqual([law.id]);
     expect((await listFeePlans(scoped)).rows.map((r) => r.courseId)).toEqual([law.id]);
     // University-wide powers are not kept inside a scope.
@@ -306,5 +306,18 @@ describe("âmbito (faculty or course scope)", () => {
     await expect(setScope(admin, admin.userId, "")).rejects.toThrow(/administrador/);
     await expect(setScope(admin, secretaria.userId, "curso:00000000-0000-0000-0000-000000000000")).rejects.toThrow(AdminError);
     await expect(setScope(secretaria, lecturer.userId, "")).rejects.toThrow(/permissão/);
+  });
+});
+
+describe("the activity log", () => {
+  it("can't be changed or deleted, even by the database user", async () => {
+    const db = await getDb();
+    const [entry] = await db.select().from(schema.auditLog).limit(1);
+    await expect(db.update(schema.auditLog).set({ summary: "alterado" }).where(eq(schema.auditLog.id, entry.id))).rejects.toThrow();
+    await expect(db.delete(schema.auditLog).where(eq(schema.auditLog.id, entry.id))).rejects.toThrow();
+    const [grade] = await db.select().from(schema.gradeAuditLog).limit(1);
+    await expect(db.delete(schema.gradeAuditLog).where(eq(schema.gradeAuditLog.id, grade.id))).rejects.toThrow();
+    const [still] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.id, entry.id));
+    expect(still.summary).toBe(entry.summary);
   });
 });
