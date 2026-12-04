@@ -5,7 +5,7 @@ import type { Viewer } from "@/lib/auth";
 import { recordAudit } from "@/lib/audit";
 import { hhmm } from "@/lib/attendance";
 import { EPOCH_LABEL, formatDate, todayInLuanda, WEEKDAYS } from "@/lib/locale";
-import { can } from "@/lib/permissions";
+import { can, ROLE_LABEL } from "@/lib/permissions";
 import {
   addMinutes,
   EXAM_KIND_LABEL,
@@ -17,7 +17,11 @@ import {
   parseRoom,
   parseSlot,
   parseUnavailability,
+  invigilatorsNeeded,
+  ROOM_EQUIPMENT_LABEL,
   ROOM_KIND_LABEL,
+  studentsPerInvigilator,
+  weekdayOfDate,
   type ExamInput,
   type RoomInput,
   type SlotInput,
@@ -92,8 +96,22 @@ const enrolledIn = sql<number>`(select count(*) from offering_enrollments oe whe
 
 const seats = (n: number) => `${n} ${n === 1 ? "lugar" : "lugares"}`;
 
-/** Monday 1 … Sunday 7 of a YYYY-MM-DD date. */
-const weekdayOf = (date: string) => new Date(`${date}T12:00:00Z`).getUTCDay() || 7;
+/** Students per invigilator under the university's settings (0: not checked). */
+async function perInvigilator(db: Pick<DB, "select">, tenantId: string) {
+  const [i] = await db.select({ settings: s.institutions.settings }).from(s.institutions).where(eq(s.institutions.id, tenantId));
+  return studentsPerInvigilator(i?.settings);
+}
+
+/**
+ * Whether a test has fewer people watching than its students need: the
+ * discipline's docente (when there is one) and the invigilators, against one
+ * for every `per` students. SQL, for counts over many tests.
+ */
+const understaffed = (per: number) =>
+  per > 0
+    ? sql`((case when o.lecturer_id is null then 0 else 1 end) + (select count(*) from exam_invigilators ei where ei.exam_id = es.id))
+        < ceil((select count(*) from offering_enrollments oe where oe.offering_id = o.id)::numeric / ${per})`
+    : sql`false`;
 
 /* ───────────────────────── Reading ───────────────────────── */
 
@@ -132,6 +150,7 @@ export async function listTimetableGroups(viewer: Viewer, semesterId: string) {
   assertMayManage(viewer);
   if (!UUID.test(semesterId)) return [];
   const db = await getDb();
+  const per = await perInvigilator(db, viewer.tenantId);
   return db
     .select({
       id: s.classGroups.id,
@@ -144,6 +163,9 @@ export async function listTimetableGroups(viewer: Viewer, semesterId: string) {
       withoutSlots: sql<number>`count(distinct ${s.offerings.id}) filter (where not exists (select 1 from schedule_entries se where se.offering_id = "offerings"."id"))::int`,
       exams: sql<number>`(select count(*) from exam_sessions es join offerings o on o.id = es.offering_id where o.class_group_id = "class_groups"."id" and o.semester_id = ${semesterId})::int`,
       overfull: overfullIn(semesterId),
+      // Tests to come with fewer people watching than their students need.
+      understaffed: sql<number>`(select count(*) from exam_sessions es join offerings o on o.id = es.offering_id
+        where o.class_group_id = "class_groups"."id" and o.semester_id = ${semesterId} and es.starts_at >= now() and ${understaffed(per)})::int`,
     })
     .from(s.offerings)
     .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
@@ -183,7 +205,7 @@ export async function getGroupTimetable(viewer: Viewer, classGroupId: string, se
     .where(and(eq(s.offerings.classGroupId, classGroupId), eq(s.offerings.semesterId, semesterId)))
     .orderBy(asc(s.disciplines.name));
   const ids = offerings.map((o) => o.id);
-  if (!ids.length) return { group, semester, institution, offerings, slots: [], exams: [] };
+  if (!ids.length) return { group, semester, institution, offerings, slots: [], exams: [], perInvigilator: 0 };
 
   const slots = await db
     .select({
@@ -220,13 +242,13 @@ export async function getGroupTimetable(viewer: Viewer, classGroupId: string, se
     .orderBy(asc(s.examSessions.startsAt));
   const watchers = exams.length
     ? await db
-        .select({ examId: s.examInvigilators.examId, lecturerId: s.examInvigilators.lecturerId, name: s.users.fullName })
+        .select({ examId: s.examInvigilators.examId, userId: s.examInvigilators.userId, name: s.users.fullName })
         .from(s.examInvigilators)
-        .innerJoin(s.lecturers, eq(s.lecturers.id, s.examInvigilators.lecturerId))
-        .innerJoin(s.users, eq(s.users.id, s.lecturers.userId))
+        .innerJoin(s.users, eq(s.users.id, s.examInvigilators.userId))
         .where(inArray(s.examInvigilators.examId, exams.map((e) => e.id)))
         .orderBy(asc(s.users.fullName))
     : [];
+  const per = await perInvigilator(db, viewer.tenantId);
 
   const byId = new Map(offerings.map((o) => [o.id, o]));
   return {
@@ -240,14 +262,20 @@ export async function getGroupTimetable(viewer: Viewer, classGroupId: string, se
     }),
     exams: exams.map((x) => {
       const off = byId.get(x.offeringId)!;
+      const invigilators = watchers.filter((w) => w.examId === x.id).map((w) => ({ id: w.userId, name: w.name }));
       return {
         ...x,
         ...luandaParts(x.startsAt),
         discipline: off.discipline,
         enrolled: off.enrolled,
-        invigilators: watchers.filter((w) => w.examId === x.id).map((w) => ({ id: w.lecturerId, name: w.name })),
+        invigilators,
+        // People watching (the docente counts) against those the students need; 0 needed = not checked.
+        watching: (off.lecturerId ? 1 : 0) + invigilators.length,
+        needed: invigilatorsNeeded(off.enrolled, per),
+        past: x.startsAt < new Date(),
       };
     }),
+    perInvigilator: per,
   };
 }
 
@@ -298,6 +326,7 @@ export async function listRooms(viewer: Viewer) {
       building: s.rooms.building,
       facultyId: s.rooms.facultyId,
       faculty: s.faculties.name,
+      equipment: s.rooms.equipment,
       active: s.rooms.active,
       lessons: liveLessonsIn(ROOM_ID),
       exams: futureExamsIn(ROOM_ID),
@@ -403,6 +432,9 @@ export async function saveRoom(viewer: Viewer, roomId: string | null, input: Roo
             before.kind !== room.kind ? `tipo ${ROOM_KIND_LABEL[before.kind].toLowerCase()} → ${ROOM_KIND_LABEL[room.kind].toLowerCase()}` : null,
             (before.building ?? null) !== room.building ? `edifício ${before.building ?? "—"} → ${room.building ?? "—"}` : null,
             (before.facultyId ?? null) !== room.facultyId ? "faculdade responsável" : null,
+            [...before.equipment].sort().join() !== [...room.equipment].sort().join()
+              ? `equipamento: ${room.equipment.map((e) => ROOM_EQUIPMENT_LABEL[e].toLowerCase()).join(", ") || "nenhum"}`
+              : null,
           ].filter(Boolean)
         : [];
       if (!before || changes.length) {
@@ -533,23 +565,23 @@ async function roomName(db: Pick<DB, "select">, roomId: string | null) {
   return r?.name ?? null;
 }
 
-/** A docente's unavailable times on a weekday that apply in a semester (those for every semester, or for that one). */
-async function awayOn(db: Pick<DB, "select">, tenantId: string, lecturerId: string, weekday: number, semesterIds: string[]) {
+/**
+ * A docente's unavailable times on a weekday: the weekly ones that apply in
+ * these semesters (every semester, or one of them) and, with `date`, the ones
+ * for that date only. Lessons pass no date: a single day off doesn't stop a
+ * weekly lesson from being timetabled.
+ */
+async function awayOn(db: Pick<DB, "select">, tenantId: string, lecturerId: string, weekday: number, semesterIds: string[], date?: string) {
+  const u = s.lecturerUnavailability;
+  const weekly = and(isNull(u.onDate), semesterIds.length ? or(isNull(u.semesterId), inArray(u.semesterId, semesterIds)) : isNull(u.semesterId));
   return db
     .select()
-    .from(s.lecturerUnavailability)
-    .where(
-      and(
-        eq(s.lecturerUnavailability.tenantId, tenantId),
-        eq(s.lecturerUnavailability.lecturerId, lecturerId),
-        eq(s.lecturerUnavailability.weekday, weekday),
-        semesterIds.length ? or(isNull(s.lecturerUnavailability.semesterId), inArray(s.lecturerUnavailability.semesterId, semesterIds)) : isNull(s.lecturerUnavailability.semesterId),
-      ),
-    );
+    .from(u)
+    .where(and(eq(u.tenantId, tenantId), eq(u.lecturerId, lecturerId), eq(u.weekday, weekday), date ? or(weekly, eq(u.onDate, date)) : weekly));
 }
 
-const awayText = (who: string, a: { weekday: number; startsAt: string; endsAt: string; note: string | null }) =>
-  `${who} não está disponível ${when(a.weekday, a.startsAt, a.endsAt)}${a.note ? ` (${a.note})` : ""}.`;
+const awayText = (who: string, a: { weekday: number; startsAt: string; endsAt: string; note: string | null; onDate?: string | null }) =>
+  `${who} não está disponível ${a.onDate ? `a ${formatDate(a.onDate)}, das ${hhmm(a.startsAt)} às ${hhmm(a.endsAt)}` : when(a.weekday, a.startsAt, a.endsAt)}${a.note ? ` (${a.note})` : ""}.`;
 
 /* ───────────────────────── Weekly lessons ───────────────────────── */
 
@@ -709,23 +741,28 @@ async function examClash(db: Pick<DB, "select">, tenantId: string, off: Offering
   return null;
 }
 
+
+/** Someone at a test: a docente (with their lecturer id) or a member of the Secretaria. */
+type Person = { userId: string; lecturerId: string | null; name: string };
+
 /**
- * Why a docente can't be at a test or exam at this time, or null: a time they
- * can't teach (on that weekday, in the semester the date falls in), or another
- * test of theirs or one they invigilate. Their weekly lessons aren't counted:
- * a test usually takes the place of the lessons that day.
+ * Why someone can't be at a test or exam at this time, or null. For a
+ * docente: a time they can't teach (weekly, in the semester the date falls
+ * in, or that date only). For anyone: another test they give or watch over
+ * then. Weekly lessons aren't counted: a test usually takes their place that day.
  */
-async function lecturerBusy(db: Pick<DB, "select">, tenantId: string, lecturerId: string, who: string, startsAt: Date, minutes: number, exceptExamId: string | null) {
+async function personBusy(db: Pick<DB, "select">, tenantId: string, p: Person, startsAt: Date, minutes: number, exceptExamId: string | null) {
   const { date, time } = luandaParts(startsAt);
   const end = addMinutes(time, minutes) ?? "24:00";
-  const weekday = weekdayOf(date);
-  const semesters = await db
-    .select({ id: s.semesters.id })
-    .from(s.semesters)
-    .where(and(eq(s.semesters.tenantId, tenantId), lte(s.semesters.startsOn, date), gte(s.semesters.endsOn, date)));
-  const away = await awayOn(db, tenantId, lecturerId, weekday, semesters.map((x) => x.id));
-  const a = away.find((x) => overlaps(time, end, hhmm(x.startsAt), hhmm(x.endsAt)));
-  if (a) return awayText(who, a);
+  if (p.lecturerId) {
+    const semesters = await db
+      .select({ id: s.semesters.id })
+      .from(s.semesters)
+      .where(and(eq(s.semesters.tenantId, tenantId), lte(s.semesters.startsOn, date), gte(s.semesters.endsOn, date)));
+    const away = await awayOn(db, tenantId, p.lecturerId, weekdayOfDate(date), semesters.map((x) => x.id), date);
+    const a = away.find((x) => overlaps(time, end, hhmm(x.startsAt), hhmm(x.endsAt)));
+    if (a) return awayText(p.name, a);
+  }
 
   const endsAt = new Date(startsAt.getTime() + minutes * 60_000);
   const theirs = await db
@@ -734,7 +771,7 @@ async function lecturerBusy(db: Pick<DB, "select">, tenantId: string, lecturerId
       durationMinutes: s.examSessions.durationMinutes,
       discipline: s.disciplines.name,
       classCode: s.classGroups.code,
-      teaches: sql<boolean>`${s.offerings.lecturerId} = ${lecturerId}`,
+      teaches: p.lecturerId ? sql<boolean>`coalesce(${s.offerings.lecturerId} = ${p.lecturerId}, false)` : sql<boolean>`false`,
     })
     .from(s.examSessions)
     .innerJoin(s.offerings, eq(s.offerings.id, s.examSessions.offeringId))
@@ -747,8 +784,8 @@ async function lecturerBusy(db: Pick<DB, "select">, tenantId: string, lecturerId
         lt(s.examSessions.startsAt, endsAt),
         exceptExamId ? ne(s.examSessions.id, exceptExamId) : undefined,
         or(
-          eq(s.offerings.lecturerId, lecturerId),
-          sql`exists (select 1 from exam_invigilators ei where ei.exam_id = ${s.examSessions.id} and ei.lecturer_id = ${lecturerId})`,
+          p.lecturerId ? eq(s.offerings.lecturerId, p.lecturerId) : undefined,
+          sql`exists (select 1 from exam_invigilators ei where ei.exam_id = ${s.examSessions.id} and ei.user_id = ${p.userId})`,
         ),
       ),
     );
@@ -757,29 +794,33 @@ async function lecturerBusy(db: Pick<DB, "select">, tenantId: string, lecturerId
     if (!(o.startsAt < endsAt && startsAt < oEnd)) continue;
     const at = `${formatDate(o.startsAt)} às ${luandaParts(o.startsAt).time}`;
     return o.teaches
-      ? `${who} já tem a prova de ${o.discipline} (turma ${o.classCode}) a ${at}.`
-      : `${who} já vigia a prova de ${o.discipline} (turma ${o.classCode}) a ${at}.`;
+      ? `${p.name} já tem a prova de ${o.discipline} (turma ${o.classCode}) a ${at}.`
+      : `${p.name} já vigia a prova de ${o.discipline} (turma ${o.classCode}) a ${at}.`;
   }
   return null;
 }
 
+/** Where someone sees the tests they watch over: a docente in their timetable, the Secretaria under Horários. */
+const invigilationHref = (role: string) => (role === "lecturer" ? "/docente/horario" : "/academico/horarios");
+
 /** Everyone who needs to know about a test or exam, with where each sees it: the enrolled students, the docente and the invigilators. */
-async function examAudience(db: Pick<DB, "select">, tenantId: string, off: Offering, invigilatorUserIds: string[]) {
+async function examAudience(db: Pick<DB, "select">, tenantId: string, off: Offering, watchers: { userId: string; role: string }[]) {
   const students = await db
     .select({ userId: s.students.userId })
     .from(s.offeringEnrollments)
     .innerJoin(s.students, eq(s.students.id, s.offeringEnrollments.studentId))
     .where(and(eq(s.offeringEnrollments.tenantId, tenantId), eq(s.offeringEnrollments.offeringId, off.id)));
-  const staff = new Set([...(off.lecturerUserId ? [off.lecturerUserId] : []), ...invigilatorUserIds]);
-  return [...students.map((x) => ({ userId: x.userId, href: "/estudante/horario" })), ...[...staff].map((userId) => ({ userId, href: "/docente/horario" }))];
+  const staff = new Map<string, string>();
+  if (off.lecturerUserId) staff.set(off.lecturerUserId, "/docente/horario");
+  for (const w of watchers) if (!staff.has(w.userId)) staff.set(w.userId, invigilationHref(w.role));
+  return [...students.map((x) => ({ userId: x.userId, href: "/estudante/horario" })), ...[...staff].map(([userId, href]) => ({ userId, href }))];
 }
 
 async function invigilatorsOf(db: Pick<DB, "select">, examId: string) {
   return db
-    .select({ lecturerId: s.examInvigilators.lecturerId, userId: s.lecturers.userId, name: s.users.fullName })
+    .select({ userId: s.examInvigilators.userId, name: s.users.fullName, role: s.users.role })
     .from(s.examInvigilators)
-    .innerJoin(s.lecturers, eq(s.lecturers.id, s.examInvigilators.lecturerId))
-    .innerJoin(s.users, eq(s.users.id, s.lecturers.userId))
+    .innerJoin(s.users, eq(s.users.id, s.examInvigilators.userId))
     .where(eq(s.examInvigilators.examId, examId));
 }
 
@@ -790,8 +831,10 @@ const examWhen = (date: string, time: string, minutes: number, room: string | nu
   `${formatDate(date)}, das ${time} às ${addMinutes(time, minutes)}${room ? `, ${room}` : ""}`;
 
 /**
- * Set a test or exam (examId null) or move one, with the docentes who
- * invigilate it; the students, the docente and the invigilators are told.
+ * Set a test or exam (examId null) or move one, with the people who watch
+ * over it (user ids of docentes or Secretaria staff); the students, the
+ * docente and the invigilators are told. Returns how many people watch over
+ * it (the docente included) and how many its students need (0: not checked).
  */
 export async function saveExam(viewer: Viewer, examId: string | null, offeringId: string, input: ExamInput, invigilatorIds: string[] = []) {
   assertMayManage(viewer);
@@ -804,17 +847,12 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
   const label = `${EXAM_KIND_LABEL[exam.kind]} de ${off.discipline}`;
 
   // The discipline's own docente is there anyway: not listed as an invigilator.
-  const wanted = [...new Set(invigilatorIds.map((x) => x.trim()).filter(Boolean))].filter((x) => x !== off.lecturerId);
+  const wanted = [...new Set(invigilatorIds.map((x) => x.trim()).filter(Boolean))].filter((x) => x !== off.lecturerUserId);
   if (wanted.some((x) => !UUID.test(x))) throw new TimetableError("Corrija os campos assinalados.", { invigilators: "Escolha os vigilantes da lista." });
   if (wanted.length > MAX_INVIGILATORS) throw new TimetableError("Corrija os campos assinalados.", { invigilators: `No máximo ${MAX_INVIGILATORS} vigilantes.` });
-  const watchers = wanted.length
-    ? await db
-        .select({ lecturerId: s.lecturers.id, userId: s.lecturers.userId, name: s.users.fullName })
-        .from(s.lecturers)
-        .innerJoin(s.users, eq(s.users.id, s.lecturers.userId))
-        .where(and(eq(s.lecturers.tenantId, viewer.tenantId), inArray(s.lecturers.id, wanted)))
-    : [];
+  const watchers = wanted.length ? await eligibleInvigilators(db, viewer, wanted) : [];
   if (watchers.length !== wanted.length) throw new TimetableError("Corrija os campos assinalados.", { invigilators: "Escolha os vigilantes da lista." });
+  const per = await perInvigilator(db, viewer.tenantId);
 
   await db.transaction(async (tx) => {
     await lockTimetable(tx, viewer.tenantId);
@@ -827,12 +865,13 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
     const room = await bookableRoom(tx, viewer.tenantId, exam.roomId, before?.roomId, off);
     const clash = await examClash(tx, viewer.tenantId, off, startsAt, exam.durationMinutes, exam.roomId, examId);
     if (clash) throw new TimetableError(clash);
-    if (off.lecturerId) {
-      const busy = await lecturerBusy(tx, viewer.tenantId, off.lecturerId, off.lecturerName ?? "O docente", startsAt, exam.durationMinutes, examId);
+    if (off.lecturerId && off.lecturerUserId) {
+      const docente = { userId: off.lecturerUserId, lecturerId: off.lecturerId, name: off.lecturerName ?? "O docente" };
+      const busy = await personBusy(tx, viewer.tenantId, docente, startsAt, exam.durationMinutes, examId);
       if (busy) throw new TimetableError(busy);
     }
     for (const w of watchers) {
-      const busy = await lecturerBusy(tx, viewer.tenantId, w.lecturerId, w.name, startsAt, exam.durationMinutes, examId);
+      const busy = await personBusy(tx, viewer.tenantId, w, startsAt, exam.durationMinutes, examId);
       if (busy) throw new TimetableError(`Vigilância: ${busy}`, { invigilators: `${w.name} não pode vigiar a essa hora.` });
     }
 
@@ -842,13 +881,13 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
     else [{ id }] = await tx.insert(s.examSessions).values({ ...values, tenantId: viewer.tenantId, offeringId: off.id }).returning({ id: s.examSessions.id });
 
     const had = before ? await invigilatorsOf(tx, before.id) : [];
-    const added = watchers.filter((w) => !had.some((h) => h.lecturerId === w.lecturerId));
-    const removed = had.filter((h) => !watchers.some((w) => w.lecturerId === h.lecturerId));
+    const added = watchers.filter((w) => !had.some((h) => h.userId === w.userId));
+    const removed = had.filter((h) => !watchers.some((w) => w.userId === h.userId));
     if (removed.length) {
-      await tx.delete(s.examInvigilators).where(and(eq(s.examInvigilators.examId, id!), inArray(s.examInvigilators.lecturerId, removed.map((r) => r.lecturerId))));
+      await tx.delete(s.examInvigilators).where(and(eq(s.examInvigilators.examId, id!), inArray(s.examInvigilators.userId, removed.map((r) => r.userId))));
     }
     if (added.length) {
-      await tx.insert(s.examInvigilators).values(added.map((w) => ({ tenantId: viewer.tenantId, examId: id!, lecturerId: w.lecturerId, assignedBy: viewer.userId })));
+      await tx.insert(s.examInvigilators).values(added.map((w) => ({ tenantId: viewer.tenantId, examId: id!, userId: w.userId, assignedBy: viewer.userId })));
     }
 
     const now = examWhen(exam.date, exam.time, exam.durationMinutes, room?.name);
@@ -861,7 +900,7 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
     const notices: (typeof s.notifications.$inferInsert)[] = [];
     if (moved) {
       // Everyone, invigilators included (new ones hear it here).
-      for (const { userId, href } of await examAudience(tx, viewer.tenantId, off, watchers.map((w) => w.userId))) {
+      for (const { userId, href } of await examAudience(tx, viewer.tenantId, off, watchers)) {
         notices.push({
           tenantId: viewer.tenantId,
           userId,
@@ -875,11 +914,18 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
       }
     } else {
       for (const w of added) {
-        notices.push({ tenantId: viewer.tenantId, userId: w.userId, kind: "academico", title: `Vigilância: ${label}`, body: `${now}. Turma ${off.classCode}.`, href: "/docente/horario" });
+        notices.push({ tenantId: viewer.tenantId, userId: w.userId, kind: "academico", title: `Vigilância: ${label}`, body: `${now}. Turma ${off.classCode}.`, href: invigilationHref(w.role) });
       }
     }
     for (const r of removed) {
-      notices.push({ tenantId: viewer.tenantId, userId: r.userId, kind: "academico", title: `Já não vigia: ${label}`, body: `${was ?? now}. Turma ${off.classCode}.`, href: "/docente/horario" });
+      notices.push({
+        tenantId: viewer.tenantId,
+        userId: r.userId,
+        kind: "academico",
+        title: `Já não vigia: ${label}`,
+        body: `${was ?? now}. Turma ${off.classCode}.`,
+        href: invigilationHref(r.role),
+      });
     }
     if (notices.length) await tx.insert(s.notifications).values(notices);
 
@@ -901,6 +947,7 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
       tx,
     );
   });
+  return { watching: (off.lecturerId ? 1 : 0) + watchers.length, needed: invigilatorsNeeded(off.enrolled, per) };
 }
 
 export async function deleteExam(viewer: Viewer, examId: string) {
@@ -918,7 +965,7 @@ export async function deleteExam(viewer: Viewer, examId: string) {
     await tx.delete(s.examSessions).where(eq(s.examSessions.id, examId));
     // Only a test still to come is news to anyone.
     if (exam.startsAt > new Date()) {
-      const audience = await examAudience(tx, viewer.tenantId, off, watchers.map((w) => w.userId));
+      const audience = await examAudience(tx, viewer.tenantId, off, watchers);
       if (audience.length) {
         await tx.insert(s.notifications).values(
           audience.map(({ userId, href }) => ({
@@ -947,7 +994,7 @@ export async function deleteExam(viewer: Viewer, examId: string) {
   return off.classGroupId;
 }
 
-/* ───────────────────────── Docentes' availability ───────────────────────── */
+/* ───────────────────────── Invigilators ───────────────────────── */
 
 /** Docentes the viewer's âmbito reaches: those teaching one of its courses, or in one of its faculty's departments. */
 function lecturerInScope(viewer: Viewer): SQL | undefined {
@@ -958,17 +1005,159 @@ function lecturerInScope(viewer: Viewer): SQL | undefined {
   return sql`(${teaches} or ${s.lecturers.departmentId} in (select d.id from departments d where d.faculty_id = ${viewer.scopeFacultyId}))`;
 }
 
-/** Docentes the viewer may pick as invigilators (those in its âmbito). */
+/**
+ * Who may watch over tests: active docentes in the viewer's âmbito, and the
+ * Secretaria staff of the whole university or of the viewer's faculty (or one
+ * of its courses). `only`: just these user ids.
+ */
+async function eligibleInvigilators(db: Pick<DB, "select">, viewer: Viewer, only?: string[]): Promise<(Person & { role: string })[]> {
+  const faculty = await viewerFaculty(db, viewer);
+  const staffInScope =
+    faculty === undefined
+      ? undefined
+      : or(
+          and(isNull(s.users.scopeFacultyId), isNull(s.users.scopeCourseId)),
+          faculty ? eq(s.users.scopeFacultyId, faculty) : undefined,
+          faculty ? sql`${s.users.scopeCourseId} in (select c.id from courses c join departments d on d.id = c.department_id where d.faculty_id = ${faculty})` : undefined,
+        );
+  const rows = await db
+    .select({ userId: s.users.id, lecturerId: s.lecturers.id, name: s.users.fullName, role: s.users.role })
+    .from(s.users)
+    .leftJoin(s.lecturers, eq(s.lecturers.userId, s.users.id))
+    .where(
+      and(
+        eq(s.users.tenantId, viewer.tenantId),
+        eq(s.users.status, "activo"),
+        only ? inArray(s.users.id, only) : undefined,
+        or(
+          and(eq(s.users.role, "lecturer"), sql`${s.lecturers.id} is not null`, lecturerInScope(viewer)),
+          and(eq(s.users.role, "academic_admin"), staffInScope),
+        ),
+      ),
+    )
+    .orderBy(asc(s.users.fullName));
+  return rows.map((r) => ({ ...r, lecturerId: r.role === "lecturer" ? r.lecturerId : null }));
+}
+
+/** People the viewer may pick to watch over a test: docentes and Secretaria staff, with what they are. */
 export async function listInvigilatorChoices(viewer: Viewer) {
   assertMayManage(viewer);
   const db = await getDb();
-  return db
-    .select({ id: s.lecturers.id, name: s.users.fullName })
-    .from(s.lecturers)
-    .innerJoin(s.users, eq(s.users.id, s.lecturers.userId))
-    .where(and(eq(s.lecturers.tenantId, viewer.tenantId), eq(s.users.status, "activo"), lecturerInScope(viewer)))
-    .orderBy(asc(s.users.fullName));
+  const people = await eligibleInvigilators(db, viewer);
+  return people.map((p) => ({ id: p.userId, name: p.name, kind: p.role === "lecturer" ? "Docente" : ROLE_LABEL.academic_admin }));
 }
+
+/** The tests and exams to come that the signed-in person watches over (docentes see theirs in their own timetable). */
+export async function listMyInvigilations(viewer: Viewer) {
+  const db = await getDb();
+  const rows = await db
+    .select({
+      id: s.examSessions.id,
+      kind: s.examSessions.kind,
+      epoch: s.examSessions.epoch,
+      startsAt: s.examSessions.startsAt,
+      durationMinutes: s.examSessions.durationMinutes,
+      room: s.rooms.name,
+      discipline: s.disciplines.name,
+      classCode: s.classGroups.code,
+      classGroupId: s.offerings.classGroupId,
+      semesterId: s.offerings.semesterId,
+      enrolled: enrolledIn,
+    })
+    .from(s.examInvigilators)
+    .innerJoin(s.examSessions, eq(s.examSessions.id, s.examInvigilators.examId))
+    .innerJoin(s.offerings, eq(s.offerings.id, s.examSessions.offeringId))
+    .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+    .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
+    .leftJoin(s.rooms, eq(s.rooms.id, s.examSessions.roomId))
+    .where(and(eq(s.examInvigilators.tenantId, viewer.tenantId), eq(s.examInvigilators.userId, viewer.userId), gte(s.examSessions.startsAt, new Date())))
+    .orderBy(asc(s.examSessions.startsAt))
+    .limit(20);
+  return rows.map((r) => ({ ...r, ...luandaParts(r.startsAt) }));
+}
+
+/* ───────────────────────── Rooms outgrown by enrolment ───────────────────────── */
+
+/**
+ * After students are enrolled (`added`: offering id → how many), tell the
+ * staff who keep that turma's timetable about every lesson this semester or
+ * test to come whose room the discipline has just outgrown. Only the step
+ * over the line is news: later enrolments in an already-full room aren't.
+ */
+export async function notifyOutgrownRooms(tx: Pick<DB, "select" | "insert">, tenantId: string, added: Map<string, number>) {
+  const ids = [...added.keys()];
+  if (!ids.length) return 0;
+  const base = {
+    offeringId: s.offerings.id,
+    discipline: s.disciplines.name,
+    classCode: s.classGroups.code,
+    classGroupId: s.classGroups.id,
+    semesterId: s.offerings.semesterId,
+    courseId: s.classGroups.courseId,
+    facultyId: s.departments.facultyId,
+    enrolled: enrolledIn,
+    room: s.rooms.name,
+    capacity: s.rooms.capacity,
+  };
+  const lessons = await tx
+    .select({ ...base, weekday: s.scheduleEntries.weekday, startsAt: s.scheduleEntries.startsAt, endsAt: s.scheduleEntries.endsAt })
+    .from(s.scheduleEntries)
+    .innerJoin(s.offerings, eq(s.offerings.id, s.scheduleEntries.offeringId))
+    .innerJoin(s.rooms, eq(s.rooms.id, s.scheduleEntries.roomId))
+    .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+    .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
+    .innerJoin(s.courses, eq(s.courses.id, s.classGroups.courseId))
+    .innerJoin(s.departments, eq(s.departments.id, s.courses.departmentId))
+    .where(and(eq(s.scheduleEntries.tenantId, tenantId), inArray(s.offerings.id, ids), liveSemester(s.offerings.semesterId)));
+  const exams = await tx
+    .select({ ...base, kind: s.examSessions.kind, at: s.examSessions.startsAt })
+    .from(s.examSessions)
+    .innerJoin(s.offerings, eq(s.offerings.id, s.examSessions.offeringId))
+    .innerJoin(s.rooms, eq(s.rooms.id, s.examSessions.roomId))
+    .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+    .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
+    .innerJoin(s.courses, eq(s.courses.id, s.classGroups.courseId))
+    .innerJoin(s.departments, eq(s.departments.id, s.courses.departmentId))
+    .where(and(eq(s.examSessions.tenantId, tenantId), inArray(s.offerings.id, ids), gte(s.examSessions.startsAt, new Date())));
+
+  const crossed = (b: { offeringId: string; enrolled: number; capacity: number | null }) =>
+    b.capacity !== null && b.enrolled > b.capacity && b.enrolled - (added.get(b.offeringId) ?? 0) <= b.capacity;
+  const items = [
+    ...lessons.filter(crossed).map((b) => ({ ...b, what: `aula de ${when(b.weekday, b.startsAt, b.endsAt)}` })),
+    ...exams.filter(crossed).map((b) => ({ ...b, what: `${EXAM_KIND_LABEL[b.kind].toLowerCase()} de ${formatDate(b.at)} às ${luandaParts(b.at).time}` })),
+  ];
+  if (!items.length) return 0;
+
+  const staff = await tx
+    .select({ id: s.users.id, role: s.users.role, grants: s.users.grants, scopeFacultyId: s.users.scopeFacultyId, scopeCourseId: s.users.scopeCourseId })
+    .from(s.users)
+    .where(and(eq(s.users.tenantId, tenantId), eq(s.users.status, "activo"), ne(s.users.role, "student")));
+  const keepers = staff.filter((u) => can(u, "horarios.gerir"));
+
+  // One notice per person and turma, listing what no longer fits.
+  const byGroup = new Map<string, typeof items>();
+  for (const i of items) byGroup.set(i.classGroupId, [...(byGroup.get(i.classGroupId) ?? []), i]);
+  const notices: (typeof s.notifications.$inferInsert)[] = [];
+  for (const list of byGroup.values()) {
+    const g = list[0];
+    const body = list.map((i) => `${i.discipline}, ${i.what}: ${i.enrolled} inscritos, ${i.room} com ${seats(i.capacity!)}`).join("; ");
+    for (const u of keepers) {
+      if (u.scopeCourseId ? u.scopeCourseId !== g.courseId : u.scopeFacultyId ? u.scopeFacultyId !== g.facultyId : false) continue;
+      notices.push({
+        tenantId,
+        userId: u.id,
+        kind: "academico",
+        title: `Turma ${g.classCode}: ${list.length === 1 ? "sala pequena demais" : "salas pequenas demais"}`,
+        body: `Com as últimas inscrições, já não cabem: ${body}. Escolha outra sala no horário da turma.`,
+        href: `/academico/horarios?semestre=${g.semesterId}&turma=${g.classGroupId}`,
+      });
+    }
+  }
+  if (notices.length) await tx.insert(s.notifications).values(notices);
+  return items.length;
+}
+
+/* ───────────────────────── Docentes' availability ───────────────────────── */
 
 /** The docente whose availability is being changed: the viewer (lecturerId null) or, for the Secretaria, one in its âmbito. */
 async function lecturerFor(db: Pick<DB, "select">, viewer: Viewer, lecturerId: string | null) {
@@ -995,6 +1184,13 @@ async function lecturerFor(db: Pick<DB, "select">, viewer: Viewer, lecturerId: s
 
 type PeriodRow = typeof s.lecturerUnavailability.$inferSelect;
 
+/** Periods still to matter: every weekly one, and single days from today on. */
+const notPast = () => or(isNull(s.lecturerUnavailability.onDate), gte(s.lecturerUnavailability.onDate, todayInLuanda()));
+
+/** "segunda das 08:00 às 12:00", or "a 12/01/2027, das 08:00 às 12:00" for a single day. */
+const periodText = (p: { weekday: number; startsAt: string; endsAt: string; onDate?: string | null }) =>
+  p.onDate ? `a ${formatDate(p.onDate)}, das ${hhmm(p.startsAt)} às ${hhmm(p.endsAt)}` : when(p.weekday, p.startsAt, p.endsAt);
+
 async function withSemesterLabels(db: Pick<DB, "select">, periods: PeriodRow[]) {
   const ids = [...new Set(periods.map((p) => p.semesterId).filter((x): x is string => !!x))];
   const labels = ids.length
@@ -1015,11 +1211,15 @@ async function withSemesterLabels(db: Pick<DB, "select">, periods: PeriodRow[]) 
       note: p.note,
       semesterId: p.semesterId,
       semester: sem ? `${sem.academicYear}, ${sem.label}` : null,
+      onDate: p.onDate,
     };
   });
 }
 
-/** Every docente in the viewer's âmbito, with the weekly times they can't teach and how many lessons they give this semester. */
+/** Weekly periods by day and time, then single days by date. */
+const periodOrder = [sql`${s.lecturerUnavailability.onDate} nulls first`, asc(s.lecturerUnavailability.weekday), asc(s.lecturerUnavailability.startsAt)];
+
+/** Every docente in the viewer's âmbito, with the times they can't teach and how many lessons they give this semester. */
 export async function listLecturerAvailability(viewer: Viewer) {
   assertMayManage(viewer);
   const db = await getDb();
@@ -1043,28 +1243,45 @@ export async function listLecturerAvailability(viewer: Viewer) {
         await db
           .select()
           .from(s.lecturerUnavailability)
-          .where(inArray(s.lecturerUnavailability.lecturerId, ids))
-          .orderBy(asc(s.lecturerUnavailability.weekday), asc(s.lecturerUnavailability.startsAt)),
+          .where(and(inArray(s.lecturerUnavailability.lecturerId, ids), notPast()))
+          .orderBy(...periodOrder),
       )
     : [];
   return lecturers.map((l) => ({ ...l, periods: periods.filter((p) => p.lecturerId === l.id) }));
 }
 
-/** Say a docente can't teach at a weekly time, every semester or in one (lecturerId null: the viewer, a docente, about themself). */
+/**
+ * Say a docente can't teach at a time: every week (every semester, or one),
+ * or one date (lecturerId null: the viewer, a docente, about themself). A
+ * weekly period can't cover a lesson already timetabled; neither kind can
+ * cover a test of theirs, or one they watch over, still to come.
+ */
 export async function addUnavailability(viewer: Viewer, lecturerId: string | null, input: UnavailabilityInput) {
   const parsed = parseUnavailability(input);
   if ("errors" in parsed) throw new TimetableError("Corrija os campos assinalados.", parsed.errors);
   const p = parsed.period;
+  if (p.onDate && p.onDate < todayInLuanda()) throw new TimetableError("Corrija os campos assinalados.", { onDate: "Escolha hoje ou um dia a seguir." });
   const db = await getDb();
   const lecturer = await lecturerFor(db, viewer, lecturerId);
-  let semester: { id: string; startsOn: string; endsOn: string } | undefined;
-  if (p.semesterId) {
-    [semester] = await db
-      .select({ id: s.semesters.id, startsOn: s.semesters.startsOn, endsOn: s.semesters.endsOn })
-      .from(s.semesters)
-      .where(and(eq(s.semesters.id, p.semesterId), eq(s.semesters.tenantId, viewer.tenantId), gte(s.semesters.endsOn, todayInLuanda())));
-    if (!semester) throw new TimetableError("Corrija os campos assinalados.", { semesterId: "Escolha um semestre em curso ou por começar." });
-  }
+  const semesters = await db
+    .select({ id: s.semesters.id, startsOn: s.semesters.startsOn, endsOn: s.semesters.endsOn })
+    .from(s.semesters)
+    .where(eq(s.semesters.tenantId, viewer.tenantId));
+  const semester = p.semesterId ? semesters.find((x) => x.id === p.semesterId && x.endsOn >= todayInLuanda()) : undefined;
+  if (p.semesterId && !semester) throw new TimetableError("Corrija os campos assinalados.", { semesterId: "Escolha um semestre em curso ou por começar." });
+  const inSemester = (date: string, semesterId: string | null) => {
+    if (!semesterId) return true;
+    const sem = semesters.find((x) => x.id === semesterId);
+    return !!sem && date >= sem.startsOn && date <= sem.endsOn;
+  };
+  // Whether two periods can fall on the same day.
+  const sameDay = (a: { onDate: string | null; semesterId: string | null }, b: { onDate: string | null; semesterId: string | null }) => {
+    if (a.onDate && b.onDate) return a.onDate === b.onDate;
+    if (a.onDate) return inSemester(a.onDate, b.semesterId);
+    if (b.onDate) return inSemester(b.onDate, a.semesterId);
+    return !a.semesterId || !b.semesterId || a.semesterId === b.semesterId;
+  };
+
   const they = lecturer.self ? "Tem" : `${lecturer.name} tem`;
   const fix = lecturer.self ? "Peça à Secretaria que a mude primeiro." : "Mude-a primeiro.";
   await db.transaction(async (tx) => {
@@ -1072,31 +1289,31 @@ export async function addUnavailability(viewer: Viewer, lecturerId: string | nul
     const mine = await tx
       .select()
       .from(s.lecturerUnavailability)
-      .where(and(eq(s.lecturerUnavailability.lecturerId, lecturer.id), eq(s.lecturerUnavailability.weekday, p.weekday)));
-    // Two periods only collide if they can apply in the same semester.
-    const dup = mine.find(
-      (x) => overlaps(p.startsAt, p.endsAt, hhmm(x.startsAt), hhmm(x.endsAt)) && (!x.semesterId || !p.semesterId || x.semesterId === p.semesterId),
-    );
-    if (dup) throw new TimetableError(`Já está indicado ${when(dup.weekday, dup.startsAt, dup.endsAt)}. Retire esse período primeiro se o quiser mudar.`);
+      .where(and(eq(s.lecturerUnavailability.lecturerId, lecturer.id), eq(s.lecturerUnavailability.weekday, p.weekday), notPast()));
+    const dup = mine.find((x) => overlaps(p.startsAt, p.endsAt, hhmm(x.startsAt), hhmm(x.endsAt)) && sameDay(x, p));
+    if (dup) throw new TimetableError(`Já está indicado ${periodText(dup)}. Retire esse período primeiro se o quiser mudar.`);
 
-    // A lesson already timetabled then must move first, or the timetable and the docente would disagree.
-    const lessons = await tx
-      .select({ startsAt: s.scheduleEntries.startsAt, endsAt: s.scheduleEntries.endsAt, discipline: s.disciplines.name, classCode: s.classGroups.code })
-      .from(s.scheduleEntries)
-      .innerJoin(s.offerings, eq(s.offerings.id, s.scheduleEntries.offeringId))
-      .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
-      .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
-      .where(
-        and(
-          eq(s.offerings.lecturerId, lecturer.id),
-          eq(s.scheduleEntries.weekday, p.weekday),
-          semester ? eq(s.offerings.semesterId, semester.id) : liveSemester(s.offerings.semesterId),
-        ),
-      );
-    const busy = lessons.find((x) => overlaps(p.startsAt, p.endsAt, hhmm(x.startsAt), hhmm(x.endsAt)));
-    if (busy) throw new TimetableError(`${they} aula de ${busy.discipline} (turma ${busy.classCode}) ${when(p.weekday, busy.startsAt, busy.endsAt)}. ${fix}`);
+    // A weekly lesson already timetabled then must move first, or the timetable and the docente would disagree.
+    // (A single day off just means that day's lesson doesn't happen.)
+    if (!p.onDate) {
+      const lessons = await tx
+        .select({ startsAt: s.scheduleEntries.startsAt, endsAt: s.scheduleEntries.endsAt, discipline: s.disciplines.name, classCode: s.classGroups.code })
+        .from(s.scheduleEntries)
+        .innerJoin(s.offerings, eq(s.offerings.id, s.scheduleEntries.offeringId))
+        .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+        .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
+        .where(
+          and(
+            eq(s.offerings.lecturerId, lecturer.id),
+            eq(s.scheduleEntries.weekday, p.weekday),
+            semester ? eq(s.offerings.semesterId, semester.id) : liveSemester(s.offerings.semesterId),
+          ),
+        );
+      const busy = lessons.find((x) => overlaps(p.startsAt, p.endsAt, hhmm(x.startsAt), hhmm(x.endsAt)));
+      if (busy) throw new TimetableError(`${they} aula de ${busy.discipline} (turma ${busy.classCode}) ${when(p.weekday, busy.startsAt, busy.endsAt)}. ${fix}`);
+    }
 
-    // So must a test or invigilation still to come on that weekday (within the semester, when there is one).
+    // So must a test or invigilation still to come then.
     const exams = await tx
       .select({
         startsAt: s.examSessions.startsAt,
@@ -1115,14 +1332,13 @@ export async function addUnavailability(viewer: Viewer, lecturerId: string | nul
           gte(s.examSessions.startsAt, new Date()),
           or(
             eq(s.offerings.lecturerId, lecturer.id),
-            sql`exists (select 1 from exam_invigilators ei where ei.exam_id = ${s.examSessions.id} and ei.lecturer_id = ${lecturer.id})`,
+            sql`exists (select 1 from exam_invigilators ei where ei.exam_id = ${s.examSessions.id} and ei.user_id = ${lecturer.userId})`,
           ),
         ),
       );
     for (const e of exams) {
       const { date, time } = luandaParts(e.startsAt);
-      if (weekdayOf(date) !== p.weekday) continue;
-      if (semester && (date < semester.startsOn || date > semester.endsOn)) continue;
+      if (p.onDate ? date !== p.onDate : weekdayOfDate(date) !== p.weekday || (semester && (date < semester.startsOn || date > semester.endsOn))) continue;
       if (!overlaps(p.startsAt, p.endsAt, time, addMinutes(time, e.durationMinutes) ?? "24:00")) continue;
       const what = e.teaches ? `${they} a prova` : `${lecturer.self ? "Vigia" : `${lecturer.name} vigia`} a prova`;
       throw new TimetableError(`${what} de ${e.discipline} (turma ${e.classCode}) a ${formatDate(date)} às ${time}. ${fix}`);
@@ -1134,7 +1350,7 @@ export async function addUnavailability(viewer: Viewer, lecturerId: string | nul
         tenantId: viewer.tenantId,
         actorUserId: viewer.userId,
         action: "indisponibilidade.marcada",
-        summary: `${lecturer.self ? "Indicou que não pode dar aulas" : `Indicou que ${lecturer.name} não pode dar aulas`} ${when(p.weekday, p.startsAt, p.endsAt)}${p.note ? ` (${p.note})` : ""}${semester ? ", só num semestre" : ""}`,
+        summary: `${lecturer.self ? "Indicou que não pode dar aulas" : `Indicou que ${lecturer.name} não pode dar aulas`} ${periodText(p)}${p.note ? ` (${p.note})` : ""}${semester ? ", só num semestre" : ""}`,
         entityType: "docente",
         entityId: lecturer.id,
       },
@@ -1154,6 +1370,7 @@ export async function removeUnavailability(viewer: Viewer, periodId: string) {
       weekday: s.lecturerUnavailability.weekday,
       startsAt: s.lecturerUnavailability.startsAt,
       endsAt: s.lecturerUnavailability.endsAt,
+      onDate: s.lecturerUnavailability.onDate,
     })
     .from(s.lecturerUnavailability)
     .innerJoin(s.lecturers, eq(s.lecturers.id, s.lecturerUnavailability.lecturerId))
@@ -1167,7 +1384,7 @@ export async function removeUnavailability(viewer: Viewer, periodId: string) {
         tenantId: viewer.tenantId,
         actorUserId: viewer.userId,
         action: "indisponibilidade.removida",
-        summary: `${lecturer.self ? "Voltou a estar disponível" : `${lecturer.name} voltou a estar disponível`} ${when(period.weekday, period.startsAt, period.endsAt)}`,
+        summary: `${lecturer.self ? "Voltou a estar disponível" : `${lecturer.name} voltou a estar disponível`} ${periodText(period)}`,
         entityType: "docente",
         entityId: lecturer.id,
       },
@@ -1181,7 +1398,7 @@ export async function removeUnavailability(viewer: Viewer, periodId: string) {
 /**
  * The signed-in docente's week this semester (every turma), the tests and
  * exams to come of their disciplines and those they invigilate, and the times
- * they can't teach.
+ * they can't teach (weekly ones, and single days from today on).
  */
 export async function getTeachingTimetable(viewer: Viewer) {
   if (viewer.role !== "lecturer") throw new TimetableError("Só para docentes.");
@@ -1240,7 +1457,7 @@ export async function getTeachingTimetable(viewer: Viewer) {
       and(
         eq(s.examSessions.tenantId, viewer.tenantId),
         gte(s.examSessions.startsAt, new Date()),
-        or(eq(s.offerings.lecturerId, me.id), sql`exists (select 1 from exam_invigilators ei where ei.exam_id = ${s.examSessions.id} and ei.lecturer_id = ${me.id})`),
+        or(eq(s.offerings.lecturerId, me.id), sql`exists (select 1 from exam_invigilators ei where ei.exam_id = ${s.examSessions.id} and ei.user_id = ${viewer.userId})`),
       ),
     )
     .orderBy(asc(s.examSessions.startsAt))
@@ -1250,8 +1467,8 @@ export async function getTeachingTimetable(viewer: Viewer) {
     await db
       .select()
       .from(s.lecturerUnavailability)
-      .where(eq(s.lecturerUnavailability.lecturerId, me.id))
-      .orderBy(asc(s.lecturerUnavailability.weekday), asc(s.lecturerUnavailability.startsAt)),
+      .where(and(eq(s.lecturerUnavailability.lecturerId, me.id), notPast()))
+      .orderBy(...periodOrder),
   );
 
   return {

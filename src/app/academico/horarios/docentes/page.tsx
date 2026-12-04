@@ -4,7 +4,7 @@ import { addUnavailabilityAction, removeUnavailabilityAction } from "@/app/actio
 import { ActionForm } from "@/components/action-form";
 import { FormField } from "@/components/form-field";
 import { Card, CardHeader, EmptyState, PageHeader } from "@/components/ui";
-import { WEEKDAYS } from "@/lib/locale";
+import { formatDate, WEEKDAYS } from "@/lib/locale";
 import { PERIOD_LABELS, PeriodFields, TimetableTabs } from "../fields";
 
 export const metadata = { title: "Disponibilidade dos docentes · Horários e provas" };
@@ -28,7 +28,7 @@ export default async function LecturerAvailabilityPage({ searchParams }: PagePro
       <PageHeader
         eyebrow="Secretaria"
         title="Horários e provas"
-        description="Os períodos da semana em que cada docente não pode dar aulas, em todos os semestres ou só num. O horário não aceita aulas, provas nem vigilâncias desse docente nesses períodos. Os docentes também os indicam no seu horário."
+        description="Quando cada docente não pode dar aulas: todas as semanas (em todos os semestres ou só num) ou só num dia. Nas horas semanais não se aceitam aulas desse docente; em qualquer delas não se aceitam provas nem vigilâncias. Os docentes também as indicam no seu horário."
       />
       <TimetableTabs current="docentes" />
 
@@ -68,7 +68,10 @@ export default async function LecturerAvailabilityPage({ searchParams }: PagePro
                             {l.periods.map((p) => (
                               <li key={p.id} className="flex items-start gap-2 text-[13px]">
                                 <span className="min-w-0 flex-1">
-                                  {WEEKDAYS[p.weekday]}, <span className="font-mono tabular">{p.startsAt}–{p.endsAt}</span>
+                                  {p.onDate ? `${formatDate(p.onDate)} (${WEEKDAYS[p.weekday].toLowerCase()})` : WEEKDAYS[p.weekday]},{" "}
+                                  <span className="font-mono tabular">
+                                    {p.startsAt}–{p.endsAt}
+                                  </span>
                                   {p.note && <span className="text-ink-3"> · {p.note}</span>}
                                   {p.semester && <span className="block text-[12px] text-ink-3">Só no {p.semester}</span>}
                                 </span>
@@ -77,7 +80,7 @@ export default async function LecturerAvailabilityPage({ searchParams }: PagePro
                                   submitLabel="Retirar"
                                   pendingLabel="…"
                                   variant="quiet"
-                                  confirm={`${l.name} passa a poder ter aulas ${WEEKDAYS[p.weekday].toLowerCase()} das ${p.startsAt} às ${p.endsAt}?`}
+                                  confirm={`${l.name} passa a poder ter aulas ${p.onDate ? `a ${formatDate(p.onDate)}` : WEEKDAYS[p.weekday].toLowerCase()} das ${p.startsAt} às ${p.endsAt}?`}
                                   className="shrink-0 [&_.btn]:px-2 [&_.btn]:py-0.5 [&_.btn]:text-[12px]"
                                 />
                               </li>
@@ -95,7 +98,7 @@ export default async function LecturerAvailabilityPage({ searchParams }: PagePro
 
         {lecturers.length > 0 && (
           <Card className="self-start">
-            <CardHeader title="Indicar indisponibilidade" subtitle="Todas as semanas, no mesmo dia e às mesmas horas: sempre, ou só num semestre." />
+            <CardHeader title="Indicar indisponibilidade" subtitle="Todas as semanas (sempre, ou só num semestre), ou só num dia." />
             {/* Keyed so the form empties once a period is added. */}
             <ActionForm
               key={periods}

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { LayoutGrid } from "lucide-react";
 
 type NavLinkDef = { href: string; label: string; exact?: boolean; also?: string };
 
@@ -61,5 +62,46 @@ export function StaffNavLinks({ links, pathname }: { links: NavLinkDef[]; pathna
         );
       })}
     </nav>
+  );
+}
+
+/**
+ * The other areas this person works in, as a small menu for screens too
+ * narrow for the inline links. Closes on navigation and on a click elsewhere.
+ */
+export function AreaMenu({ areas }: { areas: { key: string; label: string; href: string }[] }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  const pathname = usePathname();
+
+  useEffect(() => {
+    if (ref.current) ref.current.open = false;
+  }, [pathname]);
+
+  useEffect(() => {
+    const close = (e: MouseEvent) => {
+      if (ref.current?.open && !ref.current.contains(e.target as Node)) ref.current.open = false;
+    };
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, []);
+
+  return (
+    <details ref={ref} className="relative lg:hidden">
+      <summary
+        aria-label="Mudar de área"
+        title="Mudar de área"
+        className="grid size-9 cursor-pointer list-none place-items-center rounded-full text-ink-2 hover:bg-sunken [&::-webkit-details-marker]:hidden"
+      >
+        <LayoutGrid className="size-[18px]" />
+      </summary>
+      <nav aria-label="Áreas disponíveis" className="absolute top-11 right-0 z-40 w-56 rounded-xl border border-line bg-surface p-1.5 shadow-lg">
+        <p className="px-2.5 pt-1 pb-1.5 text-[11px] font-semibold tracking-wide text-ink-3 uppercase">Outras áreas</p>
+        {areas.map((a) => (
+          <Link key={a.key} href={a.href} className="block rounded-lg px-2.5 py-2 text-[14px] font-medium text-ink-2 hover:bg-sunken hover:text-ink">
+            {a.label} →
+          </Link>
+        ))}
+      </nav>
+    </details>
   );
 }

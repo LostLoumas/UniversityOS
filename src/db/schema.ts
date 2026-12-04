@@ -158,6 +158,8 @@ export type InstitutionSettings = {
   attendanceLatesPerAbsence?: number;
   /** Days after submitting a lesson during which its docente may still correct it. Missing = 7. */
   attendanceEditDays?: number;
+  /** One invigilator (the discipline's docente included) for every this many students in a test; 0 = not checked. Missing = 40. */
+  studentsPerInvigilator?: number;
 };
 
 export const institutions = pgTable("institutions", {
@@ -633,6 +635,8 @@ export const rooms = pgTable(
     building: text("building"),
     /** The faculty that looks after the room; null for rooms shared by the whole university. */
     facultyId: uuid("faculty_id").references(() => faculties.id),
+    /** What the room has, from ROOM_EQUIPMENT_LABEL in src/lib/timetable.ts (projector, computers, wheelchair access…). */
+    equipment: text("equipment").array().$type<string[]>().notNull().default(sql`'{}'::text[]`),
     active: boolean("active").notNull().default(true),
     createdAt: createdAt(),
   },
@@ -640,8 +644,9 @@ export const rooms = pgTable(
 );
 
 /**
- * When a docente can't teach, every week (e.g. Tuesday mornings): no lesson
- * of theirs can be timetabled then. Kept by the docente or the Secretaria.
+ * When a docente can't teach: every week (e.g. Tuesday mornings), in every
+ * semester or one, or on one date only. A weekly period blocks lessons; any
+ * period blocks tests and invigilation then. Kept by the docente or the Secretaria.
  */
 export const lecturerUnavailability = pgTable(
   "lecturer_unavailability",
@@ -656,6 +661,8 @@ export const lecturerUnavailability = pgTable(
     endsAt: time("ends_at").notNull(),
     /** Only in this semester; null for every semester. */
     semesterId: uuid("semester_id").references(() => semesters.id, { onDelete: "cascade" }),
+    /** Only on this date (weekday is then that date's); null for every week. */
+    onDate: date("on_date"),
     note: text("note"),
     createdBy: uuid("created_by").references(() => users.id),
     createdAt: createdAt(),
@@ -663,7 +670,7 @@ export const lecturerUnavailability = pgTable(
   (t) => [index("lecturer_unavailability_idx").on(t.tenantId, t.lecturerId, t.weekday)],
 );
 
-/** Docentes who watch over (vigiam) a test or exam. */
+/** Staff who watch over (vigiam) a test or exam: docentes or Secretaria staff. */
 export const examInvigilators = pgTable(
   "exam_invigilators",
   {
@@ -672,13 +679,16 @@ export const examInvigilators = pgTable(
     examId: uuid("exam_id")
       .notNull()
       .references(() => examSessions.id, { onDelete: "cascade" }),
-    lecturerId: uuid("lecturer_id")
+    userId: uuid("user_id")
       .notNull()
-      .references(() => lecturers.id, { onDelete: "cascade" }),
+      .references(() => users.id, { onDelete: "cascade" }),
     assignedBy: uuid("assigned_by").references(() => users.id),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("exam_invigilators_uq").on(t.examId, t.lecturerId), index("exam_invigilators_lecturer_idx").on(t.tenantId, t.lecturerId)],
+  (t) => [
+    uniqueIndex("exam_invigilators_user_uq").on(t.examId, t.userId),
+    index("exam_invigilators_user_idx").on(t.tenantId, t.userId),
+  ],
 );
 
 /**

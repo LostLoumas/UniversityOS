@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { ArrowLeft, Printer } from "lucide-react";
 import { requirePermission } from "@/lib/auth";
-import { getGroupTimetable, listInvigilatorChoices, listRooms, listSemesters, listTimetableGroups } from "@/lib/dal/timetable";
+import { getGroupTimetable, listInvigilatorChoices, listMyInvigilations, listRooms, listSemesters, listTimetableGroups } from "@/lib/dal/timetable";
 import { deleteExamAction, deleteSlotAction, saveExamAction, saveSlotAction } from "@/app/actions/timetable";
 import { ActionForm } from "@/components/action-form";
 import { PrintButton } from "@/components/print-button";
@@ -20,6 +20,14 @@ const DONE: Record<string, string> = {
   "prova-marcada": "Prova marcada. Os estudantes, o docente e os vigilantes foram avisados.",
   "prova-alterada": "Prova alterada. Quem foi afectado pela mudança foi avisado.",
   "prova-desmarcada": "Prova desmarcada.",
+  "prova-marcada-faltam-vigilantes": "Prova marcada e avisada. Ainda tem menos vigilantes do que os precisos para os estudantes inscritos: acrescente-os quando souber quem vigia.",
+  "prova-alterada-faltam-vigilantes": "Prova alterada. Ainda tem menos vigilantes do que os precisos para os estudantes inscritos.",
+};
+
+/** "Faltam 2 vigilantes": people still needed to watch over a test. */
+const missing = (e: { needed: number; watching: number }) => {
+  const n = e.needed - e.watching;
+  return `Falta${n === 1 ? "" : "m"} ${n} ${n === 1 ? "vigilante" : "vigilantes"}`;
 };
 
 const SHIFT = { manha: "Manhã", tarde: "Tarde", noite: "Noite" } as const;
@@ -34,6 +42,7 @@ export default async function TimetablePage({ searchParams }: PageProps<"/academ
   const data = semester && groupId ? await getGroupTimetable(viewer, groupId, semester.id) : null;
   const rooms = data ? await listRooms(viewer) : [];
   const invigilators = data ? await listInvigilatorChoices(viewer) : [];
+  const watching = data ? [] : await listMyInvigilations(viewer);
   const back = `/academico/horarios?semestre=${semester?.id ?? ""}${data ? `&turma=${data.group.id}` : ""}`;
   const feito = typeof params.feito === "string" ? DONE[params.feito] : undefined;
 
@@ -84,6 +93,29 @@ export default async function TimetablePage({ searchParams }: PageProps<"/academ
           </p>
         )}
 
+        {!data && watching.length > 0 && (
+          <Card className="mb-4">
+            <CardHeader title="As suas vigilâncias" subtitle="Provas a que a Secretaria o pôs a vigiar." />
+            <ul className="divide-y divide-line border-t border-line" aria-label="As suas vigilâncias">
+              {watching.map((w) => (
+                <li key={w.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-5 py-2.5 text-[14px]">
+                  <span className="w-24 font-mono text-[13px] tabular">{formatDate(w.date)}</span>
+                  <span className="font-mono text-[13px] text-ink-2 tabular">
+                    {w.time}–{addMinutes(w.time, w.durationMinutes)}
+                  </span>
+                  <Link href={`/academico/horarios?semestre=${w.semesterId}&turma=${w.classGroupId}`} className="min-w-0 flex-1 font-medium hover:text-rio">
+                    {w.discipline} <span className="font-normal text-ink-3">· {w.classCode}</span>
+                  </Link>
+                  <span className="text-[12px] text-ink-3">
+                    {EXAM_KIND_LABEL[w.kind]}
+                    {w.room && ` · ${w.room}`} · {w.enrolled} {w.enrolled === 1 ? "estudante" : "estudantes"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
+
         {!data ? (
           <Card>
             {groups.length === 0 ? (
@@ -130,6 +162,11 @@ export default async function TimetablePage({ searchParams }: PageProps<"/academ
                             {g.overfull > 0 && (
                               <Pill t="fail">
                                 {g.overfull} em {g.overfull === 1 ? "sala pequena" : "salas pequenas"}
+                              </Pill>
+                            )}
+                            {g.understaffed > 0 && (
+                              <Pill t="warn">
+                                {g.understaffed} {g.understaffed === 1 ? "prova sem vigilantes bastantes" : "provas sem vigilantes bastantes"}
                               </Pill>
                             )}
                           </span>
@@ -336,9 +373,14 @@ function GroupTimetable({
                             {EXAM_KIND_LABEL[e.kind]} · {EPOCH_LABEL[e.epoch]}
                             {e.room && ` · ${e.room}`}
                           </span>
-                          {(e.invigilators.length > 0 || overfull(e.roomCapacity, e.enrolled)) && (
+                          {(e.invigilators.length > 0 || overfull(e.roomCapacity, e.enrolled) || (!e.past && e.needed > e.watching)) && (
                             <span className="flex w-full flex-wrap items-center gap-2 pl-0 text-[12px] text-ink-3 sm:pl-27">
                               {e.invigilators.length > 0 && <span>Vigilância: {e.invigilators.map((i) => i.name).join(", ")}</span>}
+                              {!e.past && e.needed > e.watching && (
+                                <Pill t="warn">
+                                  {missing(e)} ({e.enrolled} estudantes)
+                                </Pill>
+                              )}
                               {overfull(e.roomCapacity, e.enrolled) && (
                                 <Pill t="fail">
                                   {e.enrolled} inscritos, {e.roomCapacity} lugares

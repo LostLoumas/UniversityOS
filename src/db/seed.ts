@@ -25,16 +25,23 @@ const LATER_DEMO_STAFF = [
   },
 ];
 
-/** The demo university's rooms: seats, kind, building, and the faculty that looks after them (null: the whole university). */
-const DEMO_ROOMS: { name: string; capacity: number; kind: "sala" | "laboratorio" | "anfiteatro" | "outro"; building: string; faculty: "FE" | null }[] = [
-  { name: "Anfiteatro A", capacity: 120, kind: "anfiteatro", building: "Edifício Central", faculty: null },
-  { name: "Anfiteatro B", capacity: 150, kind: "anfiteatro", building: "Edifício Central", faculty: null },
-  { name: "Lab. Informática 1", capacity: 24, kind: "laboratorio", building: "Bloco D", faculty: "FE" },
-  { name: "Lab. Informática 2", capacity: 24, kind: "laboratorio", building: "Bloco D", faculty: "FE" },
-  { name: "Sala B-12", capacity: 40, kind: "sala", building: "Bloco B", faculty: null },
-  { name: "Sala B-14", capacity: 35, kind: "sala", building: "Bloco B", faculty: null },
-  { name: "Sala D-2", capacity: 30, kind: "sala", building: "Bloco D", faculty: "FE" },
-  { name: "Sala de Reuniões C-3", capacity: 8, kind: "outro", building: "Bloco C", faculty: null },
+/** The demo university's rooms: seats, kind, building, equipment, and the faculty that looks after them (null: the whole university). */
+const DEMO_ROOMS: {
+  name: string;
+  capacity: number;
+  kind: "sala" | "laboratorio" | "anfiteatro" | "outro";
+  building: string;
+  faculty: "FE" | null;
+  equipment: string[];
+}[] = [
+  { name: "Anfiteatro A", capacity: 120, kind: "anfiteatro", building: "Edifício Central", faculty: null, equipment: ["projector", "som", "ar_condicionado", "acessivel"] },
+  { name: "Anfiteatro B", capacity: 150, kind: "anfiteatro", building: "Edifício Central", faculty: null, equipment: ["projector", "som", "acessivel"] },
+  { name: "Lab. Informática 1", capacity: 24, kind: "laboratorio", building: "Bloco D", faculty: "FE", equipment: ["computadores", "projector", "ar_condicionado"] },
+  { name: "Lab. Informática 2", capacity: 24, kind: "laboratorio", building: "Bloco D", faculty: "FE", equipment: ["computadores", "quadro_interactivo"] },
+  { name: "Sala B-12", capacity: 40, kind: "sala", building: "Bloco B", faculty: null, equipment: ["projector", "acessivel"] },
+  { name: "Sala B-14", capacity: 35, kind: "sala", building: "Bloco B", faculty: null, equipment: ["projector"] },
+  { name: "Sala D-2", capacity: 30, kind: "sala", building: "Bloco D", faculty: "FE", equipment: [] },
+  { name: "Sala de Reuniões C-3", capacity: 8, kind: "outro", building: "Bloco C", faculty: null, equipment: ["projector", "ar_condicionado"] },
 ];
 
 /**
@@ -55,11 +62,12 @@ export async function topUpDemo(db: DB) {
   for (const r of DEMO_ROOMS) {
     const details = { kind: r.kind, building: r.building, facultyId: r.faculty && fe ? fe.id : null };
     const [found] = await db.select({ id: s.rooms.id }).from(s.rooms).where(and(eq(s.rooms.tenantId, inst.id), sql`lower(${s.rooms.name}) = lower(${r.name})`));
-    if (!found) await db.insert(s.rooms).values({ tenantId: inst.id, name: r.name, capacity: r.capacity, ...details });
+    if (!found) await db.insert(s.rooms).values({ tenantId: inst.id, name: r.name, capacity: r.capacity, equipment: r.equipment, ...details });
     else {
       await db.update(s.rooms).set({ capacity: r.capacity }).where(and(eq(s.rooms.id, found.id), isNull(s.rooms.capacity)));
-      // Only rooms nobody has described yet (no building given).
+      // Only rooms nobody has described yet (no building, no equipment given).
       await db.update(s.rooms).set(details).where(and(eq(s.rooms.id, found.id), isNull(s.rooms.building)));
+      await db.update(s.rooms).set({ equipment: r.equipment }).where(and(eq(s.rooms.id, found.id), sql`cardinality(${s.rooms.equipment}) = 0`));
     }
   }
   const missing = LATER_DEMO_STAFF.filter((u) => !present.some((p) => p.email === u.email));
@@ -448,7 +456,9 @@ export async function seed(db: DB) {
   /* Rooms, timetable, exams, attendance for the current semester */
   const roomRows = await db
     .insert(s.rooms)
-    .values(DEMO_ROOMS.map((r) => ({ tenantId, name: r.name, capacity: r.capacity, kind: r.kind, building: r.building, facultyId: r.faculty ? fe.id : null })))
+    .values(
+      DEMO_ROOMS.map((r) => ({ tenantId, name: r.name, capacity: r.capacity, kind: r.kind, building: r.building, facultyId: r.faculty ? fe.id : null, equipment: r.equipment })),
+    )
     .returning();
   const room = (name: string) => roomRows.find((r) => r.name === name)!.id;
   // Mateus Kiala does research on Friday afternoons.
@@ -502,7 +512,7 @@ export async function seed(db: DB) {
     )
     .returning();
   // Isabel Cassoma helps watch over the first frequência, in the big anfiteatro.
-  await db.insert(s.examInvigilators).values({ tenantId, examId: exams[0].id, lecturerId: cassoma.id, assignedBy: staff[0].id });
+  await db.insert(s.examInvigilators).values({ tenantId, examId: exams[0].id, userId: cassoma.userId, assignedBy: staff[0].id });
 
   // Eight weeks of submitted roll calls, one lesson a week per discipline (its
   // first timetable slot). Later lessons are left for the docente to record.

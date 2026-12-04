@@ -13,7 +13,7 @@ import { PERIOD_LABELS, PeriodFields } from "@/app/academico/horarios/fields";
 export const metadata = { title: "Horário · Docente" };
 
 const DONE: Record<string, string> = {
-  "indisponibilidade-marcada": "Registado. A Secretaria não poderá marcar-lhe aulas, provas nem vigilâncias nesse período.",
+  "indisponibilidade-marcada": "Registado. A Secretaria não poderá marcar-lhe provas nem vigilâncias nesse período, nem aulas semanais se for todas as semanas.",
   "indisponibilidade-removida": "Retirado. Volta a poder ter aulas nesse período.",
 };
 
@@ -23,7 +23,7 @@ export default async function LecturerTimetablePage({ searchParams }: PageProps<
   const [{ institution, semester, slots, exams, periods }, semesters] = await Promise.all([getTeachingTimetable(viewer), liveSemesters(viewer)]);
   const feito = typeof params.feito === "string" ? DONE[params.feito] : undefined;
   const today = weekdayInLuanda();
-  const days = [1, 2, 3, 4, 5, 6].filter((d) => d <= 5 || slots.some((x) => x.weekday === d) || periods.some((p) => p.weekday === d));
+  const days = [1, 2, 3, 4, 5, 6].filter((d) => d <= 5 || slots.some((x) => x.weekday === d) || periods.some((p) => p.weekday === d && !p.onDate));
 
   return (
     <>
@@ -57,7 +57,7 @@ export default async function LecturerTimetablePage({ searchParams }: PageProps<
             {slots.length > 0 &&
               days.map((d) => {
                 const list = slots.filter((x) => x.weekday === d);
-                const away = periods.filter((p) => p.weekday === d);
+                const away = periods.filter((p) => p.weekday === d && !p.onDate);
                 return (
                   <Card key={d} className={d === today ? "ring-1 ring-rio/30" : ""}>
                     <div className="flex items-center justify-between px-5 pt-4 pb-2">
@@ -142,13 +142,19 @@ export default async function LecturerTimetablePage({ searchParams }: PageProps<
             </Card>
 
             <Card>
-              <CardHeader title="Quando não pode dar aulas" subtitle="Todas as semanas, sempre ou só num semestre. A Secretaria não lhe marca aulas, provas nem vigilâncias nesses períodos." />
+              <CardHeader
+                title="Quando não pode dar aulas"
+                subtitle="Todas as semanas (sempre ou só num semestre), ou só num dia. A Secretaria não lhe marca aulas semanais nas horas de todas as semanas, nem provas ou vigilâncias em nenhuma delas."
+              />
               {periods.length > 0 && (
                 <ul className="divide-y divide-line border-y border-line" aria-label="Períodos indisponíveis">
                   {periods.map((p) => (
                     <li key={p.id} className="flex items-center gap-3 px-5 py-2.5 text-[14px]">
                       <span className="min-w-0 flex-1">
-                        {WEEKDAYS[p.weekday]}, <span className="font-mono tabular">{p.startsAt}–{p.endsAt}</span>
+                        {p.onDate ? `${formatDate(p.onDate)} (${WEEKDAYS[p.weekday].toLowerCase()})` : WEEKDAYS[p.weekday]},{" "}
+                        <span className="font-mono tabular">
+                          {p.startsAt}–{p.endsAt}
+                        </span>
                         {(p.note || p.semester) && (
                           <span className="block text-[12px] text-ink-3">{[p.note, p.semester && `Só no ${p.semester}`].filter(Boolean).join(" · ")}</span>
                         )}
@@ -158,7 +164,7 @@ export default async function LecturerTimetablePage({ searchParams }: PageProps<
                         submitLabel="Retirar"
                         pendingLabel="…"
                         variant="quiet"
-                        confirm={`Voltar a estar disponível ${WEEKDAYS[p.weekday].toLowerCase()} das ${p.startsAt} às ${p.endsAt}?`}
+                        confirm={`Voltar a estar disponível ${p.onDate ? `a ${formatDate(p.onDate)}` : WEEKDAYS[p.weekday].toLowerCase()} das ${p.startsAt} às ${p.endsAt}?`}
                         className="shrink-0 [&_.btn]:px-2 [&_.btn]:py-0.5 [&_.btn]:text-[12px]"
                       />
                     </li>

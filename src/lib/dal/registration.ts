@@ -22,6 +22,7 @@ import {
   type StudentRowInput,
 } from "@/lib/registration";
 import { courseInScope } from "./scope";
+import { notifyOutgrownRooms } from "./timetable";
 
 /**
  * Student registration by the Secretaria Académica, account activation by the
@@ -297,6 +298,7 @@ export async function registerStudents(
 
   return db.transaction(async (tx) => {
     const results: RegisteredStudent[] = [];
+    const enrolledIn = new Map<string, number>(); // offering → students added here
     for (const r of rows) {
       const course = courses.get(r.courseId);
       if (!course) throw new RegistrationError("Curso desconhecido.");
@@ -358,6 +360,7 @@ export async function registerStudents(
         await tx
           .insert(s.offeringEnrollments)
           .values(offeringIds.map((offeringId) => ({ tenantId, offeringId, studentId: student.id })));
+        for (const id of offeringIds) enrolledIn.set(id, (enrolledIn.get(id) ?? 0) + 1);
       }
 
       let invoicesCreated = 0;
@@ -434,6 +437,8 @@ export async function registerStudents(
         disciplinesEnrolled: offeringIds.length,
       });
     }
+    // Rooms these students no longer fit in: the timetable's keepers are told.
+    await notifyOutgrownRooms(tx, tenantId, enrolledIn);
     return results;
   });
 }

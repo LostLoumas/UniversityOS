@@ -5,7 +5,7 @@ import { logoutAction } from "@/app/actions/auth";
 import { getViewer } from "@/lib/auth";
 import { academicHomeFor, adminHomeFor, canAny, tesourariaHomeFor, type Permission } from "@/lib/permissions";
 import { scopeName } from "@/lib/dal/scope";
-import { StaffNavLinksLive } from "./staff-nav-links";
+import { AreaMenu, StaffNavLinksLive } from "./staff-nav-links";
 
 export type StaffLink = { href: string; label: string; exact?: boolean; also?: string; perms?: Permission[] };
 type AreaKey = "docente" | "academico" | "tesouraria" | "admin";
@@ -42,20 +42,24 @@ async function AreaSwitcher({ current }: { current: AreaKey }) {
     { key: "tesouraria", label: "Tesouraria", href: tesourariaHomeFor(v) },
     { key: "admin", label: "Administração", href: adminHomeFor(v) },
   ];
-  const others = areas.filter((a) => a.key !== current && a.href);
+  const others = areas.filter((a) => a.key !== current && a.href).map((a) => ({ ...a, href: a.href! }));
   if (others.length === 0) return null;
   return (
-    <nav aria-label="Outras áreas" className="hidden items-center gap-1 lg:flex">
+    <>
+      {/* Below lg, a menu: there is no room for the links beside the area's own pages. */}
+      <AreaMenu areas={others} />
+      <nav aria-label="Outras áreas" className="hidden items-center gap-1 lg:flex">
       {others.map((a) => (
         <Link
           key={a.key}
-          href={a.href!}
+          href={a.href}
           className="rounded-full border border-line px-2.5 py-1 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:border-rio/40 hover:text-rio"
         >
           {a.label} →
         </Link>
       ))}
-    </nav>
+      </nav>
+    </>
   );
 }
 

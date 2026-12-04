@@ -11,10 +11,12 @@ import {
   getTeachingTimetable,
   listInvigilatorChoices,
   listLecturerAvailability,
+  listMyInvigilations,
   listRooms,
   listSemesters,
   listTimetableGroups,
   liveSemesters,
+  notifyOutgrownRooms,
   removeUnavailability,
   roomSettings,
   saveExam,
@@ -57,21 +59,23 @@ const slot = (o: Partial<Record<"weekday" | "startsAt" | "endsAt" | "roomId" | "
   ...o,
 });
 
-const period = (o: Partial<Record<"weekday" | "startsAt" | "endsAt" | "note" | "semesterId", string>> = {}) => ({
+const period = (o: Partial<Record<"weekday" | "startsAt" | "endsAt" | "note" | "semesterId" | "onDate", string>> = {}) => ({
   weekday: "2",
   startsAt: "14:00",
   endsAt: "18:00",
   note: "",
   semesterId: "",
+  onDate: "",
   ...o,
 });
 
-const newRoom = (o: Partial<Record<"name" | "capacity" | "kind" | "building" | "facultyId", string>> = {}) => ({
+const newRoom = (o: Partial<Record<"name" | "capacity" | "kind" | "building" | "facultyId", string>> & { equipment?: string[] } = {}) => ({
   name: "Sala X-1",
   capacity: "20",
   kind: "sala",
   building: "",
   facultyId: "",
+  equipment: [] as string[],
   ...o,
 });
 
@@ -459,7 +463,7 @@ describe("tests and exams", () => {
     await expect(saveExam(secretaria, null, loose.id, later, [id("Mateus Kiala")])).rejects.toThrow(/Mateus Kiala já tem a prova de Matemática Discreta/);
     await expect(saveExam(secretaria, null, loose.id, later, ["nobody"])).rejects.toMatchObject({ fieldErrors: { invigilators: expect.any(String) } });
     // Nor can Isabel Cassoma now block that morning.
-    const cassoma = choices.find((c) => c.name === "Isabel Cassoma")!;
+    const cassoma = (await listLecturerAvailability(secretaria)).find((l) => l.name === "Isabel Cassoma")!;
     await expect(addUnavailability(secretaria, cassoma.id, period({ weekday: "4", startsAt: "10:00", endsAt: "12:00" }))).rejects.toThrow(
       /Isabel Cassoma vigia a prova de Matemática Discreta \(turma EI2-M1\) a 17\/01\/2030 às 09:00/,
     );
@@ -484,5 +488,112 @@ describe("tests and exams", () => {
     expect((await noticesFor(lutonda.userId)).at(-1)).toMatchObject({ title: "Prova de frequência de Matemática Discreta: desmarcada" });
     const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.examInvigilators).where(eq(schema.examInvigilators.examId, set.id));
     expect(n).toBe(0);
+  });
+});
+
+describe("timetable follow-ups", () => {
+  const exam = (o: Partial<Record<"kind" | "epoch" | "date" | "time" | "duration" | "roomId", string>> = {}) => ({
+    kind: "frequencia",
+    epoch: "normal",
+    date: "2030-01-14",
+    time: "09:00",
+    duration: "120",
+    roomId: room("Sala B-14"),
+    ...o,
+  });
+
+  it("rooms keep their equipment", async () => {
+    const id = await saveRoom(secretaria, null, newRoom({ name: "Sala Multimédia", equipment: ["som", "projector", "som"] }));
+    expect((await listRooms(secretaria)).find((r) => r.id === id)!.equipment).toEqual(["projector", "som"]);
+    await expect(saveRoom(secretaria, id, newRoom({ name: "Sala Multimédia", equipment: ["piano"] }))).rejects.toMatchObject({ fieldErrors: { equipment: expect.any(String) } });
+    await saveRoom(secretaria, id, newRoom({ name: "Sala Multimédia", equipment: ["projector", "acessivel"] }));
+    const db = await getDb();
+    const log = await db.select({ summary: schema.auditLog.summary }).from(schema.auditLog).where(eq(schema.auditLog.entityId, id));
+    expect(log.map((l) => l.summary)).toContain("Alterou a sala Sala Multimédia: equipamento: projector, acesso para cadeira de rodas");
+    // The seed's rooms come equipped.
+    expect((await listRooms(secretaria)).find((r) => r.name === "Lab. Informática 1")!.equipment).toContain("computadores");
+    await deleteRoom(secretaria, id);
+  });
+
+  it("a docente can be away on a single date: tests then are refused, weekly lessons are not", async () => {
+    const ei204 = (await getGroupTimetable(secretaria, second.id, semesterId))!.offerings.find((o) => o.code === "EI204")!; // Mateus Kiala's
+    await expect(addUnavailability(lecturer, null, period({ onDate: "2020-01-07" }))).rejects.toMatchObject({ fieldErrors: { onDate: expect.any(String) } });
+    // Tuesday 15/01/2030: the weekday he was given is ignored.
+    await addUnavailability(lecturer, null, period({ weekday: "5", onDate: "2030-01-15", startsAt: "08:00", endsAt: "10:00", note: "Júri de mestrado" }));
+    const day = (await getTeachingTimetable(lecturer)).periods.find((p) => p.onDate === "2030-01-15")!;
+    expect(day).toMatchObject({ weekday: 2, startsAt: "08:00", endsAt: "10:00", semesterId: null });
+    await expect(addUnavailability(lecturer, null, period({ onDate: "15/01/2030", startsAt: "09:00", endsAt: "11:00" }))).rejects.toThrow(/Já está indicado a 15\/01\/2030/);
+
+    await expect(saveExam(secretaria, null, ei204.id, exam({ date: "2030-01-15", time: "09:00" }))).rejects.toThrow(
+      /Mateus Kiala não está disponível a 15\/01\/2030, das 08:00 às 10:00 \(Júri de mestrado\)/,
+    );
+    // A week later he is there.
+    await saveExam(secretaria, null, ei204.id, exam({ date: "2030-01-22", time: "09:00" }));
+    const set = (await getGroupTimetable(secretaria, second.id, semesterId))!.exams.find((e) => e.date === "2030-01-22")!;
+    // And can't now take that morning off.
+    await expect(addUnavailability(lecturer, null, period({ onDate: "2030-01-22", startsAt: "08:00", endsAt: "10:00" }))).rejects.toThrow(/Tem a prova de Matemática Discreta/);
+
+    await deleteExam(secretaria, set.id);
+    await removeUnavailability(lecturer, day.id);
+  });
+
+  it("Secretaria staff may invigilate, and too few people watching is flagged", async () => {
+    const db = await getDb();
+    const ei204 = (await getGroupTimetable(secretaria, second.id, semesterId))!.offerings.find((o) => o.code === "EI204")!;
+    const choices = await listInvigilatorChoices(secretaria);
+    expect(choices.find((c) => c.id === secretaria.userId)).toMatchObject({ name: "Teresa Neto", kind: "Secretaria académica" });
+    expect(choices.find((c) => c.name === "Isabel Cassoma")).toMatchObject({ kind: "Docente" });
+    // Students and the Tesouraria never watch over tests.
+    await expect(saveExam(secretaria, null, ei204.id, exam({ date: "2030-01-23" }), [student.userId])).rejects.toMatchObject({ fieldErrors: { invigilators: expect.any(String) } });
+
+    const staffing = await saveExam(secretaria, null, ei204.id, exam({ date: "2030-01-23" }), [secretaria.userId]);
+    expect(staffing).toEqual({ watching: 2, needed: Math.ceil(ei204.enrolled / 40) });
+    const set = (await getGroupTimetable(secretaria, second.id, semesterId))!.exams.find((e) => e.date === "2030-01-23")!;
+    expect(set).toMatchObject({ invigilators: [{ id: secretaria.userId, name: "Teresa Neto" }], watching: 2 });
+    expect((await noticesFor(secretaria.userId)).at(-1)).toMatchObject({ title: "Prova de frequência de Matemática Discreta marcada", href: "/academico/horarios" });
+    expect((await listMyInvigilations(secretaria)).find((w) => w.id === set.id)).toMatchObject({ date: "2030-01-23", classCode: "EI2-M1" });
+    // Busy in two places at once: refused for the Secretaria too.
+    const first = (await getGroupTimetable(secretaria, intake.id, semesterId))!;
+    await expect(saveExam(secretaria, null, first.offerings[0].id, exam({ date: "2030-01-23", time: "10:00", roomId: room("Sala D-2") }), [secretaria.userId])).rejects.toThrow(
+      /Teresa Neto já vigia a prova de Matemática Discreta/,
+    );
+
+    // One person for every 5 students: now too few.
+    const [inst] = await db.select({ settings: schema.institutions.settings }).from(schema.institutions).where(eq(schema.institutions.id, secretaria.tenantId));
+    await db.update(schema.institutions).set({ settings: { ...inst.settings, studentsPerInvigilator: 5 } }).where(eq(schema.institutions.id, secretaria.tenantId));
+    try {
+      const again = (await getGroupTimetable(secretaria, second.id, semesterId))!.exams.find((e) => e.id === set.id)!;
+      expect(again.needed).toBe(Math.ceil(ei204.enrolled / 5));
+      expect(again.needed).toBeGreaterThan(again.watching);
+      expect((await listTimetableGroups(secretaria, semesterId)).find((g) => g.id === second.id)!.understaffed).toBeGreaterThan(0);
+      expect(await saveExam(secretaria, set.id, ei204.id, exam({ date: "2030-01-23" }), [secretaria.userId])).toMatchObject({ watching: 2 });
+    } finally {
+      await db.update(schema.institutions).set({ settings: inst.settings }).where(eq(schema.institutions.id, secretaria.tenantId));
+    }
+    await deleteExam(secretaria, set.id);
+    expect((await noticesFor(secretaria.userId)).at(-1)).toMatchObject({ title: "Prova de frequência de Matemática Discreta: desmarcada", href: "/academico/horarios" });
+  });
+
+  it("tells the timetable's keepers when new students no longer fit the room", async () => {
+    const db = await getDb();
+    const t = (await getGroupTimetable(secretaria, second.id, semesterId))!;
+    const lesson = t.slots.find((x) => x.roomId === room("Sala B-14"))!;
+    const before = (await noticesFor(secretaria.userId)).length;
+    // As if the last student enrolled had just taken it one over the seats.
+    await db.update(schema.rooms).set({ capacity: lesson.enrolled - 1 }).where(eq(schema.rooms.id, room("Sala B-14")));
+    try {
+      expect(await notifyOutgrownRooms(db, secretaria.tenantId, new Map([[lesson.offeringId, 1]]))).toBeGreaterThan(0);
+      const note = (await noticesFor(secretaria.userId)).at(-1)!;
+      expect(note).toMatchObject({ title: "Turma EI2-M1: sala pequena demais", href: `/academico/horarios?semestre=${semesterId}&turma=${second.id}` });
+      expect(note.body).toContain(`${lesson.discipline}, aula de`);
+      // The docente isn't the one to fix it.
+      expect((await noticesFor(lecturer.userId)).some((n) => n.title === note.title)).toBe(false);
+      // Already over before these students: not news.
+      await db.update(schema.rooms).set({ capacity: lesson.enrolled - 2 }).where(eq(schema.rooms.id, room("Sala B-14")));
+      expect(await notifyOutgrownRooms(db, secretaria.tenantId, new Map([[lesson.offeringId, 1]]))).toBe(0);
+      expect((await noticesFor(secretaria.userId)).length).toBe(before + 1);
+    } finally {
+      await db.update(schema.rooms).set({ capacity: 35 }).where(eq(schema.rooms.id, room("Sala B-14")));
+    }
   });
 });

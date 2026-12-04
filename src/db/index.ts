@@ -60,7 +60,7 @@ async function connect(): Promise<DB> {
  * Bump when the demo data gains something an existing demo database needs
  * (see `topUpDemo`): a running `next dev` then applies it without a restart.
  */
-const DEMO_REVISION = "rooms-2";
+const DEMO_REVISION = "rooms-3";
 
 const globalForDb = globalThis as unknown as { __universityDb?: Promise<DB>; __universityDbMigrations?: string };
 

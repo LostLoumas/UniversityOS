@@ -74,19 +74,35 @@ export function parseSlot(input: SlotInput): { slot: Slot } | { errors: Record<s
   return { slot: { ...times, roomId, kind: kind! } };
 }
 
-export type UnavailabilityInput = { weekday: string; startsAt: string; endsAt: string; note: string; semesterId: string };
-export type Unavailability = Times & { note: string | null; semesterId: string | null };
+/** Monday 1 … Sunday 7 of a YYYY-MM-DD date. */
+export const weekdayOfDate = (date: string) => new Date(`${date}T12:00:00Z`).getUTCDay() || 7;
 
-/** A weekly time a docente can't teach, e.g. Tuesday 08:00–12:00. */
+export type UnavailabilityInput = { weekday: string; startsAt: string; endsAt: string; note: string; semesterId: string; onDate: string };
+export type Unavailability = Times & { note: string | null; semesterId: string | null; onDate: string | null };
+
+/**
+ * A time a docente can't teach: every week (e.g. Tuesday 08:00–12:00), in every
+ * semester or one, or on one date only (`onDate`, YYYY-MM-DD or DD/MM/YYYY;
+ * its weekday is then the date's and no semester applies).
+ */
 export function parseUnavailability(input: UnavailabilityInput): { period: Unavailability } | { errors: Record<string, string> } {
   const errors: Record<string, string> = {};
-  const times = parseWeekly(input, errors, "O período");
+  let onDate: string | null = null;
+  let weekday = input.weekday;
+  if (input.onDate.trim()) {
+    onDate = parseDate(input.onDate);
+    if (!onDate) errors.onDate = "Data no formato DD/MM/AAAA.";
+    else if (weekdayOfDate(onDate) === 7) errors.onDate = "É um domingo: escolha um dia de segunda a sábado.";
+    else weekday = String(weekdayOfDate(onDate));
+  }
+  const times = parseWeekly({ ...input, weekday: onDate || errors.onDate ? "1" : weekday }, errors, "O período");
+  if (onDate && !errors.onDate) times.weekday = weekdayOfDate(onDate);
   const note = input.note.replace(/\s+/g, " ").trim() || null;
   if (note && note.length > 120) errors.note = "No máximo 120 caracteres.";
-  const semesterId = input.semesterId.trim() || null;
+  const semesterId = onDate ? null : input.semesterId.trim() || null;
   if (semesterId && !UUID.test(semesterId)) errors.semesterId = "Escolha o semestre da lista.";
   if (Object.keys(errors).length) return { errors };
-  return { period: { ...times, note, semesterId } };
+  return { period: { ...times, note, semesterId, onDate } };
 }
 
 /** Room names compare without case or extra spaces: "sala b-12" is "Sala B-12". */
@@ -100,8 +116,19 @@ export const MAX_ROOM_CAPACITY = 2000;
 export const ROOM_KIND_LABEL = { sala: "Sala de aula", laboratorio: "Laboratório", anfiteatro: "Anfiteatro", outro: "Outro espaço" } as const;
 export type RoomKind = keyof typeof ROOM_KIND_LABEL;
 
-export type RoomInput = { name: string; capacity: string; kind: string; building: string; facultyId: string };
-export type Room = { name: string; capacity: number; kind: RoomKind; building: string | null; facultyId: string | null };
+/** What a room may have, in the order shown. */
+export const ROOM_EQUIPMENT_LABEL = {
+  projector: "Projector",
+  computadores: "Computadores",
+  quadro_interactivo: "Quadro interactivo",
+  som: "Som e microfone",
+  ar_condicionado: "Ar condicionado",
+  acessivel: "Acesso para cadeira de rodas",
+} as const;
+export type RoomEquipment = keyof typeof ROOM_EQUIPMENT_LABEL;
+
+export type RoomInput = { name: string; capacity: string; kind: string; building: string; facultyId: string; equipment: string[] };
+export type Room = { name: string; capacity: number; kind: RoomKind; building: string | null; facultyId: string | null; equipment: RoomEquipment[] };
 
 /** A room as typed in the form: name, seats, kind, building and the faculty that looks after it (empty: the whole university). */
 export function parseRoom(input: RoomInput): { room: Room } | { errors: Record<string, string> } {
@@ -112,6 +139,9 @@ export function parseRoom(input: RoomInput): { room: Room } | { errors: Record<s
   if (building && building.length > 60) errors.building = "No máximo 60 caracteres.";
   const facultyId = input.facultyId.trim() || null;
   if (facultyId && !UUID.test(facultyId)) errors.facultyId = "Escolha a faculdade da lista.";
+  const known = Object.keys(ROOM_EQUIPMENT_LABEL) as RoomEquipment[];
+  if (input.equipment.some((e) => !known.includes(e as RoomEquipment))) errors.equipment = "Escolha o equipamento da lista.";
+  const equipment = known.filter((k) => input.equipment.includes(k));
   const name = cleanRoom(input.name);
   if (!name || name.length < 2) errors.name = "Indique o nome da sala, ex.: Sala B-12.";
   else if (name.length > 60) errors.name = "No máximo 60 caracteres.";
@@ -120,12 +150,22 @@ export function parseRoom(input: RoomInput): { room: Room } | { errors: Record<s
     errors.capacity = `Um número de lugares entre 1 e ${MAX_ROOM_CAPACITY}.`;
   }
   if (Object.keys(errors).length) return { errors };
-  return { room: { name: name!, capacity, kind: kind!, building, facultyId } };
+  return { room: { name: name!, capacity, kind: kind!, building, facultyId, equipment } };
 }
 
 /** "Sala B-12 (Edifício B) · 40 lugares", the way a room is offered in the forms. */
 export const roomOption = (r: { name: string; capacity: number | null; building?: string | null }) =>
   `${r.name}${r.building ? ` (${r.building})` : ""} · ${r.capacity === null ? "lugares por indicar" : `${r.capacity} ${r.capacity === 1 ? "lugar" : "lugares"}`}`;
+
+/** Students per invigilator when the university hasn't set it. */
+export const DEFAULT_STUDENTS_PER_INVIGILATOR = 40;
+
+/** Students per invigilator under the university's settings; 0 = not checked. */
+export const studentsPerInvigilator = (settings: { studentsPerInvigilator?: number } | null | undefined) =>
+  settings?.studentsPerInvigilator ?? DEFAULT_STUDENTS_PER_INVIGILATOR;
+
+/** People needed to watch over a test (the discipline's docente counts as one); 0 when not checked. */
+export const invigilatorsNeeded = (enrolled: number, perInvigilator: number) => (perInvigilator > 0 && enrolled > 0 ? Math.ceil(enrolled / perInvigilator) : 0);
 
 /** More students enrolled than the room seats (rooms with no seats given are never overfull). */
 export const overfull = (capacity: number | null | undefined, enrolled: number) => capacity !== null && capacity !== undefined && enrolled > capacity;

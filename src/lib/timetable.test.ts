@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { addMinutes, cleanRoom, luandaInstant, luandaParts, overfull, overlaps, parseExam, parseRoom, parseSlot, parseUnavailability, roomOption, type RoomInput } from "./timetable";
+import {
+  addMinutes,
+  cleanRoom,
+  invigilatorsNeeded,
+  luandaInstant,
+  luandaParts,
+  overfull,
+  overlaps,
+  parseExam,
+  parseRoom,
+  parseSlot,
+  parseUnavailability,
+  roomOption,
+  studentsPerInvigilator,
+  type RoomInput,
+} from "./timetable";
 
 const ROOM = "0b0e1c4a-5d7e-4f3a-9a1b-2c3d4e5f6a7b";
 
@@ -44,12 +59,13 @@ describe("timetable rules", () => {
 
   it("checks a room's name and seats", () => {
     expect(cleanRoom("  Sala   B-12 ")).toBe("Sala B-12");
-    const r = (o: Partial<RoomInput>) => ({ name: "Sala 1", capacity: "30", kind: "sala", building: "", facultyId: "", ...o });
-    expect(parseRoom(r({ name: " Lab.  Informática 3 ", capacity: "24", kind: "laboratorio", building: " Bloco  D " }))).toEqual({
-      room: { name: "Lab. Informática 3", capacity: 24, kind: "laboratorio", building: "Bloco D", facultyId: null },
+    const r = (o: Partial<RoomInput>): RoomInput => ({ name: "Sala 1", capacity: "30", kind: "sala", building: "", facultyId: "", equipment: [], ...o });
+    expect(parseRoom(r({ name: " Lab.  Informática 3 ", capacity: "24", kind: "laboratorio", building: " Bloco  D ", equipment: ["projector", "computadores"] }))).toEqual({
+      // Equipment in the list's order, whatever order it came in.
+      room: { name: "Lab. Informática 3", capacity: 24, kind: "laboratorio", building: "Bloco D", facultyId: null, equipment: ["projector", "computadores"] },
     });
-    const bad = parseRoom(r({ name: "A", capacity: "0", kind: "piscina", building: "x".repeat(61), facultyId: "fe" }));
-    expect("errors" in bad && Object.keys(bad.errors).sort()).toEqual(["building", "capacity", "facultyId", "kind", "name"]);
+    const bad = parseRoom(r({ name: "A", capacity: "0", kind: "piscina", building: "x".repeat(61), facultyId: "fe", equipment: ["piano"] }));
+    expect("errors" in bad && Object.keys(bad.errors).sort()).toEqual(["building", "capacity", "equipment", "facultyId", "kind", "name"]);
     expect("errors" in parseRoom(r({ capacity: "" }))).toBe(true);
     expect("errors" in parseRoom(r({ capacity: "12.5" }))).toBe(true);
     expect(roomOption({ name: "Sala B-12", capacity: 40 })).toBe("Sala B-12 · 40 lugares");
@@ -58,15 +74,29 @@ describe("timetable rules", () => {
     expect(overfull(40, 41)).toBe(true);
     expect(overfull(40, 40)).toBe(false);
     expect(overfull(null, 500)).toBe(false);
+    // One person watching for every 40 students by default; the docente counts.
+    expect(studentsPerInvigilator({})).toBe(40);
+    expect(studentsPerInvigilator({ studentsPerInvigilator: 0 })).toBe(0);
+    expect(invigilatorsNeeded(40, 40)).toBe(1);
+    expect(invigilatorsNeeded(41, 40)).toBe(2);
+    expect(invigilatorsNeeded(100, 0)).toBe(0);
+    expect(invigilatorsNeeded(0, 40)).toBe(0);
   });
 
   it("checks a time the docente can't teach", () => {
-    expect(parseUnavailability({ weekday: "2", startsAt: "08:00", endsAt: "12:00", note: "  Aulas noutra  instituição ", semesterId: "" })).toEqual({
-      period: { weekday: 2, startsAt: "08:00", endsAt: "12:00", note: "Aulas noutra instituição", semesterId: null },
+    const base = { weekday: "2", startsAt: "08:00", endsAt: "12:00", note: "", semesterId: "", onDate: "" };
+    expect(parseUnavailability({ ...base, note: "  Aulas noutra  instituição " })).toEqual({
+      period: { weekday: 2, startsAt: "08:00", endsAt: "12:00", note: "Aulas noutra instituição", semesterId: null, onDate: null },
     });
     const sem = "0b6f5c1e-8a7d-4c3b-9e2f-1a2b3c4d5e6f";
-    expect(parseUnavailability({ weekday: "5", startsAt: "14:00", endsAt: "18:00", note: "", semesterId: sem })).toMatchObject({ period: { note: null, semesterId: sem } });
-    const bad = parseUnavailability({ weekday: "0", startsAt: "12:00", endsAt: "08:00", note: "x".repeat(121), semesterId: "2.º" });
+    expect(parseUnavailability({ ...base, weekday: "5", semesterId: sem })).toMatchObject({ period: { note: null, semesterId: sem } });
+    const bad = parseUnavailability({ ...base, weekday: "0", startsAt: "12:00", endsAt: "08:00", note: "x".repeat(121), semesterId: "2.º" });
     expect("errors" in bad && Object.keys(bad.errors).sort()).toEqual(["endsAt", "note", "semesterId", "weekday"]);
+    // A single day: the weekday is the date's (14/01/2030 is a Monday), and no semester applies.
+    expect(parseUnavailability({ ...base, weekday: "4", semesterId: sem, onDate: "14/01/2030" })).toEqual({
+      period: { weekday: 1, startsAt: "08:00", endsAt: "12:00", note: null, semesterId: null, onDate: "2030-01-14" },
+    });
+    expect(parseUnavailability({ ...base, onDate: "2030-01-13" })).toMatchObject({ errors: { onDate: expect.stringMatching(/domingo/) } });
+    expect(parseUnavailability({ ...base, onDate: "31/02/2030" })).toMatchObject({ errors: { onDate: expect.any(String) } });
   });
 });

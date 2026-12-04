@@ -5,6 +5,7 @@ import { ActionForm } from "@/components/action-form";
 import { FormField, FormSection } from "@/components/form-field";
 import { PageHeader } from "@/components/ui";
 import { attendancePolicy } from "@/lib/attendance";
+import { studentsPerInvigilator } from "@/lib/timetable";
 import { PROVINCES } from "@/lib/locale";
 
 export const metadata = { title: "Definições · Administração" };
@@ -25,6 +26,7 @@ const LABELS = {
   attendanceWarningPercent: "Aviso de assiduidade",
   attendanceLatesPerAbsence: "Atrasos por falta",
   attendanceEditDays: "Correcção pelo docente",
+  studentsPerInvigilator: "Estudantes por vigilante",
 };
 
 const VISIBILITY = [
@@ -171,6 +173,18 @@ export default async function SettingsPage() {
             <div className="flex items-center gap-2">
               <input name="attendanceEditDays" className="field w-24 tabular" inputMode="numeric" defaultValue={attendance.editDays} />
               <span className="text-[14px] text-ink-2">dias</span>
+            </div>
+          </FormField>
+        </FormSection>
+
+        <FormSection
+          title="Provas"
+          description="Quantas pessoas vigiam uma frequência ou exame: o docente da disciplina conta como uma. Uma prova com menos vigilantes do que os precisos fica assinalada nos horários."
+        >
+          <FormField label="Estudantes por vigilante" hint="Ex.: 40 = um vigilante por cada 40 estudantes inscritos. 0 = não verificar.">
+            <div className="flex items-center gap-2">
+              <input name="studentsPerInvigilator" className="field w-24 tabular" inputMode="numeric" defaultValue={studentsPerInvigilator(inst.settings)} />
+              <span className="text-[14px] text-ink-2">estudantes</span>
             </div>
           </FormField>
         </FormSection>

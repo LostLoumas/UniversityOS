@@ -605,6 +605,8 @@ export type InstitutionInput = {
   lateFeeFrom?: string;
   /** Left out by callers that don't edit the attendance policy. */
   attendance?: AttendancePolicy;
+  /** Students per invigilator in a test; 0 = not checked. Left out by callers that don't edit it. */
+  studentsPerInvigilator?: number;
 };
 
 const FIELD_LABEL: Record<string, string> = {
@@ -626,6 +628,7 @@ const FIELD_LABEL: Record<string, string> = {
   attendanceWarningPercent: "aviso de assiduidade",
   attendanceLatesPerAbsence: "atrasos por falta",
   attendanceEditDays: "prazo de correcção das presenças",
+  studentsPerInvigilator: "estudantes por vigilante",
 };
 
 export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
@@ -654,6 +657,10 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
     errors.lateFeeFrom = "Indique a partir de que prazo se aplicam multas, para não multar dívidas antigas de uma vez.";
   }
   if (input.attendance) Object.assign(errors, validateAttendancePolicy(input.attendance));
+  const perInvigilator = input.studentsPerInvigilator;
+  if (perInvigilator !== undefined && (!Number.isInteger(perInvigilator) || perInvigilator < 0 || perInvigilator > 500)) {
+    errors.studentsPerInvigilator = "Entre 0 e 500 estudantes (0 = não verificar).";
+  }
   if (Object.keys(errors).length) throw new AdminError("Corrija os campos assinalados.", errors);
 
   const db = await getDb();
@@ -670,6 +677,7 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
       attendanceLatesPerAbsence: input.attendance.latesPerAbsence,
       attendanceEditDays: input.attendance.editDays,
     }),
+    ...(perInvigilator !== undefined && { studentsPerInvigilator: perInvigilator }),
   };
   const next = {
     name: t(input.name),
@@ -697,6 +705,7 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
         "attendanceWarningPercent",
         "attendanceLatesPerAbsence",
         "attendanceEditDays",
+        "studentsPerInvigilator",
       ] as const
     ).filter(
       (k) => (before.settings[k] ?? null) !== (settings[k] ?? null),

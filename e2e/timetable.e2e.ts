@@ -71,10 +71,12 @@ test("rooms are kept by the Secretaria, and docentes say when they can't teach",
   await add.getByLabel("Tipo").selectOption({ label: "Laboratório" });
   await add.getByLabel(/Edifício/).fill("Bloco F");
   await add.getByLabel("Faculdade").selectOption({ label: "Faculdade de Engenharia" });
+  await add.getByLabel("Computadores").check();
   await add.getByRole("button", { name: "Acrescentar sala" }).click();
   await expect(secretaria.getByRole("status").filter({ hasText: "Sala acrescentada" })).toBeVisible();
   const listed = secretaria.getByRole("list", { name: "Salas" }).getByRole("listitem").filter({ hasText: "Lab. Electrónica" });
   await expect(listed).toContainText("Laboratório · Bloco F · Faculdade de Engenharia");
+  await expect(listed.getByLabel("Equipamento")).toHaveText("Computadores");
 
   // The docente sees their week and blocks Thursday afternoons.
   const docente = await sessionAs(browser, "Docente");
@@ -83,17 +85,42 @@ test("rooms are kept by the Secretaria, and docentes say when they can't teach",
   await expect(docente.getByRole("region", { name: "Aulas da semana" }).getByText(/Turma EI2-M1/).first()).toBeVisible();
   await expect(docente.getByRole("list", { name: "Períodos indisponíveis" })).toContainText("Investigação");
   const block = docente.locator("form").filter({ has: docente.getByRole("button", { name: "Registar" }) });
-  await block.getByLabel("Dia").selectOption({ label: "Quinta" });
-  await block.getByLabel("Das").fill("14:00");
-  await block.getByLabel("Às").fill("18:00");
+  await block.getByRole("combobox", { name: /^Dia/ }).selectOption({ label: "Quinta" });
+  await block.getByLabel("Das", { exact: true }).fill("14:00");
+  await block.getByLabel("Às", { exact: true }).fill("18:00");
   await block.getByLabel(/Motivo/).fill("Conselho científico");
   await block.getByRole("button", { name: "Registar" }).click();
   await expect(docente.getByRole("status").filter({ hasText: "Registado" })).toBeVisible();
   await expect(docente.getByRole("list", { name: "Períodos indisponíveis" })).toContainText("Conselho científico");
+
+  // And one day only: the day of the week gives way to a date.
+  await block.getByLabel("Quando").selectOption({ label: "Só numa data" });
+  await block.getByLabel("Data", { exact: true }).fill("2030-03-05");
+  await block.getByLabel("Das", { exact: true }).fill("08:00");
+  await block.getByLabel("Às", { exact: true }).fill("12:00");
+  await block.getByLabel(/Motivo/).fill("Júri de mestrado");
+  await block.getByRole("button", { name: "Registar" }).click();
+  await expect(docente.getByRole("list", { name: "Períodos indisponíveis" })).toContainText("05/03/2030 (terça)");
 
   // The Secretaria sees it among the docentes' availability.
   await secretaria.goto("/academico/horarios/docentes");
   const row = secretaria.getByRole("row").filter({ hasText: "Mateus Kiala" });
   await expect(row).toContainText("Quinta, 14:00–18:00");
   await expect(row).toContainText("Conselho científico");
+});
+
+test("on a phone, staff reach their area's pages and their other areas", async ({ browser }) => {
+  const docente = await sessionAs(browser, "Docente");
+  await docente.setViewportSize({ width: 375, height: 812 });
+  await docente.getByRole("link", { name: "Horário" }).first().click();
+  await expect(docente.getByRole("heading", { level: 1, name: "O seu horário" })).toBeVisible();
+  await expect(docente.getByRole("navigation", { name: "Páginas da área" }).getByRole("link", { name: "Horário" })).toHaveAttribute("aria-current", "page");
+
+  // The administrator's other areas are behind a menu on narrow screens.
+  const admin = await sessionAs(browser, "Administração");
+  await admin.setViewportSize({ width: 375, height: 812 });
+  await admin.getByLabel("Mudar de área").click();
+  await admin.getByRole("navigation", { name: "Áreas disponíveis" }).getByRole("link", { name: /Área Académica/ }).click();
+  await expect(admin).toHaveURL(/\/academico/);
+  await expect(admin.getByRole("navigation", { name: "Áreas disponíveis" })).toBeHidden();
 });

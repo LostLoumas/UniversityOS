@@ -68,8 +68,9 @@ export async function deleteSlotAction(slotId: string, back: string): Promise<Fo
 
 export async function saveExamAction(examId: string | null, back: string, _: FormState, form: FormData): Promise<FormState> {
   const viewer = await requirePermission("horarios.gerir");
+  let staffing: Awaited<ReturnType<typeof saveExam>>;
   try {
-    await saveExam(viewer, examId, str(form, "offeringId"), {
+    staffing = await saveExam(viewer, examId, str(form, "offeringId"), {
       kind: str(form, "kind"),
       epoch: str(form, "epoch"),
       date: str(form, "date"),
@@ -80,7 +81,9 @@ export async function saveExamAction(examId: string | null, back: string, _: For
   } catch (e) {
     return fail(e);
   }
-  done(safeBack(back), examId ? "prova-alterada" : "prova-marcada");
+  // Fewer people watching than its students need: said in the banner, and flagged on the test.
+  const short = staffing.needed > staffing.watching ? "-faltam-vigilantes" : "";
+  done(safeBack(back), `${examId ? "prova-alterada" : "prova-marcada"}${short}`);
 }
 
 export async function deleteExamAction(examId: string, back: string): Promise<FormState> {
@@ -106,6 +109,7 @@ export async function saveRoomAction(roomId: string | null, _: FormState, form: 
       kind: str(form, "kind"),
       building: str(form, "building"),
       facultyId: str(form, "facultyId"),
+      equipment: form.getAll("equipment").map(String),
     });
   } catch (e) {
     return fail(e);
@@ -140,7 +144,9 @@ const periodInput = (form: FormData) => ({
   startsAt: str(form, "startsAt"),
   endsAt: str(form, "endsAt"),
   note: str(form, "note"),
-  semesterId: str(form, "semesterId"),
+  // "dia" in the Quando select means a single date, given in onDate.
+  semesterId: str(form, "semesterId") === "dia" ? "" : str(form, "semesterId"),
+  onDate: str(form, "semesterId") === "dia" ? str(form, "onDate") || "-" : "",
 });
 
 /** The Secretaria, for any docente in its âmbito. */

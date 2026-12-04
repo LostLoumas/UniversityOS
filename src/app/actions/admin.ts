@@ -155,6 +155,7 @@ export async function saveInstitutionAction(_: FormState, form: FormData): Promi
         latesPerAbsence: Number(str(form, "attendanceLatesPerAbsence") || "NaN"),
         editDays: Number(str(form, "attendanceEditDays") || "NaN"),
       },
+      studentsPerInvigilator: Number(str(form, "studentsPerInvigilator") || "NaN"),
     });
   }, "Definições guardadas.");
   if (result.ok && changed.length === 0) return { ok: "Nada a alterar.", at: Date.now() };
