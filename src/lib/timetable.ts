@@ -33,12 +33,20 @@ export function addMinutes(time: string, minutes: number) {
   return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }
 
-export type SlotInput = { weekday: string; startsAt: string; endsAt: string; room: string; kind: string };
-export type Slot = { weekday: number; startsAt: string; endsAt: string; room: string | null; kind: LessonKind };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** A weekly lesson as typed in the form, checked; field errors keyed by field name. */
-export function parseSlot(input: SlotInput): { slot: Slot } | { errors: Record<string, string> } {
-  const errors: Record<string, string> = {};
+/** The room chosen from the list: an id, or null for "no room yet". */
+function parseRoomId(input: string, errors: Record<string, string>) {
+  const t = input.trim();
+  if (!t) return null;
+  if (!UUID.test(t)) errors.roomId = "Escolha uma sala da lista.";
+  return t;
+}
+
+type Times = { weekday: number; startsAt: string; endsAt: string };
+
+/** Day and times of a weekly period (a lesson, or a time the docente can't teach). */
+function parseWeekly(input: { weekday: string; startsAt: string; endsAt: string }, errors: Record<string, string>, what: string): Times {
   const weekday = Number(input.weekday);
   if (!TEACHING_DAYS.includes(weekday as (typeof TEACHING_DAYS)[number])) errors.weekday = "Escolha um dia de segunda a sábado.";
   const startsAt = parseTime(input.startsAt);
@@ -46,15 +54,39 @@ export function parseSlot(input: SlotInput): { slot: Slot } | { errors: Record<s
   if (!startsAt) errors.startsAt = "Hora no formato 08:00.";
   if (!endsAt) errors.endsAt = "Hora no formato 09:30.";
   if (startsAt && endsAt) {
-    if (endsAt <= startsAt) errors.endsAt = "A aula tem de acabar depois de começar.";
-    else if (startsAt < DAY_OPENS || endsAt > DAY_CLOSES) errors.startsAt = `As aulas decorrem entre as ${DAY_OPENS} e as ${DAY_CLOSES}.`;
+    if (endsAt <= startsAt) errors.endsAt = `${what} tem de acabar depois de começar.`;
+    else if (startsAt < DAY_OPENS || endsAt > DAY_CLOSES) errors.startsAt = `Entre as ${DAY_OPENS} e as ${DAY_CLOSES}.`;
   }
+  return { weekday, startsAt: startsAt ?? "", endsAt: endsAt ?? "" };
+}
+
+export type SlotInput = { weekday: string; startsAt: string; endsAt: string; roomId: string; kind: string };
+export type Slot = Times & { roomId: string | null; kind: LessonKind };
+
+/** A weekly lesson as typed in the form, checked; field errors keyed by field name. */
+export function parseSlot(input: SlotInput): { slot: Slot } | { errors: Record<string, string> } {
+  const errors: Record<string, string> = {};
+  const times = parseWeekly(input, errors, "A aula");
   const kind = input.kind === "pratica" ? "pratica" : input.kind === "teorica" ? "teorica" : null;
   if (!kind) errors.kind = "Escolha teórica ou prática.";
-  const room = cleanRoom(input.room);
-  if (room && room.length > 60) errors.room = "No máximo 60 caracteres.";
+  const roomId = parseRoomId(input.roomId, errors);
   if (Object.keys(errors).length) return { errors };
-  return { slot: { weekday, startsAt: startsAt!, endsAt: endsAt!, room, kind: kind! } };
+  return { slot: { ...times, roomId, kind: kind! } };
+}
+
+export type UnavailabilityInput = { weekday: string; startsAt: string; endsAt: string; note: string; semesterId: string };
+export type Unavailability = Times & { note: string | null; semesterId: string | null };
+
+/** A weekly time a docente can't teach, e.g. Tuesday 08:00–12:00. */
+export function parseUnavailability(input: UnavailabilityInput): { period: Unavailability } | { errors: Record<string, string> } {
+  const errors: Record<string, string> = {};
+  const times = parseWeekly(input, errors, "O período");
+  const note = input.note.replace(/\s+/g, " ").trim() || null;
+  if (note && note.length > 120) errors.note = "No máximo 120 caracteres.";
+  const semesterId = input.semesterId.trim() || null;
+  if (semesterId && !UUID.test(semesterId)) errors.semesterId = "Escolha o semestre da lista.";
+  if (Object.keys(errors).length) return { errors };
+  return { period: { ...times, note, semesterId } };
 }
 
 /** Room names compare without case or extra spaces: "sala b-12" is "Sala B-12". */
@@ -62,10 +94,44 @@ export function cleanRoom(input: string | null | undefined) {
   const t = (input ?? "").replace(/\s+/g, " ").trim();
   return t || null;
 }
-export const sameRoom = (a: string | null, b: string | null) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
-export type ExamInput = { kind: string; epoch: string; date: string; time: string; duration: string; room: string };
-export type Exam = { kind: ExamKind; epoch: "normal" | "recurso" | "especial"; date: string; time: string; durationMinutes: number; room: string | null };
+export const MAX_ROOM_CAPACITY = 2000;
+
+export const ROOM_KIND_LABEL = { sala: "Sala de aula", laboratorio: "Laboratório", anfiteatro: "Anfiteatro", outro: "Outro espaço" } as const;
+export type RoomKind = keyof typeof ROOM_KIND_LABEL;
+
+export type RoomInput = { name: string; capacity: string; kind: string; building: string; facultyId: string };
+export type Room = { name: string; capacity: number; kind: RoomKind; building: string | null; facultyId: string | null };
+
+/** A room as typed in the form: name, seats, kind, building and the faculty that looks after it (empty: the whole university). */
+export function parseRoom(input: RoomInput): { room: Room } | { errors: Record<string, string> } {
+  const errors: Record<string, string> = {};
+  const kind = (Object.keys(ROOM_KIND_LABEL) as RoomKind[]).find((k) => k === input.kind) ?? null;
+  if (!kind) errors.kind = "Escolha o tipo de espaço.";
+  const building = cleanRoom(input.building);
+  if (building && building.length > 60) errors.building = "No máximo 60 caracteres.";
+  const facultyId = input.facultyId.trim() || null;
+  if (facultyId && !UUID.test(facultyId)) errors.facultyId = "Escolha a faculdade da lista.";
+  const name = cleanRoom(input.name);
+  if (!name || name.length < 2) errors.name = "Indique o nome da sala, ex.: Sala B-12.";
+  else if (name.length > 60) errors.name = "No máximo 60 caracteres.";
+  const capacity = Number(input.capacity.trim());
+  if (!input.capacity.trim() || !Number.isInteger(capacity) || capacity < 1 || capacity > MAX_ROOM_CAPACITY) {
+    errors.capacity = `Um número de lugares entre 1 e ${MAX_ROOM_CAPACITY}.`;
+  }
+  if (Object.keys(errors).length) return { errors };
+  return { room: { name: name!, capacity, kind: kind!, building, facultyId } };
+}
+
+/** "Sala B-12 (Edifício B) · 40 lugares", the way a room is offered in the forms. */
+export const roomOption = (r: { name: string; capacity: number | null; building?: string | null }) =>
+  `${r.name}${r.building ? ` (${r.building})` : ""} · ${r.capacity === null ? "lugares por indicar" : `${r.capacity} ${r.capacity === 1 ? "lugar" : "lugares"}`}`;
+
+/** More students enrolled than the room seats (rooms with no seats given are never overfull). */
+export const overfull = (capacity: number | null | undefined, enrolled: number) => capacity !== null && capacity !== undefined && enrolled > capacity;
+
+export type ExamInput = { kind: string; epoch: string; date: string; time: string; duration: string; roomId: string };
+export type Exam = { kind: ExamKind; epoch: "normal" | "recurso" | "especial"; date: string; time: string; durationMinutes: number; roomId: string | null };
 
 /** An exam as typed in the form, checked. `date` is YYYY-MM-DD (the date input) or DD/MM/YYYY. */
 export function parseExam(input: ExamInput): { exam: Exam } | { errors: Record<string, string> } {
@@ -84,10 +150,9 @@ export function parseExam(input: ExamInput): { exam: Exam } | { errors: Record<s
     const end = addMinutes(time, durationMinutes);
     if (time < DAY_OPENS || !end || end > DAY_CLOSES) errors.time = `As provas decorrem entre as ${DAY_OPENS} e as ${DAY_CLOSES}.`;
   }
-  const room = cleanRoom(input.room);
-  if (room && room.length > 60) errors.room = "No máximo 60 caracteres.";
+  const roomId = parseRoomId(input.roomId, errors);
   if (Object.keys(errors).length) return { errors };
-  return { exam: { kind: kind!, epoch: epoch!, date: date!, time: time!, durationMinutes, room } };
+  return { exam: { kind: kind!, epoch: epoch!, date: date!, time: time!, durationMinutes, roomId } };
 }
 
 function parseDate(input: string): string | null {

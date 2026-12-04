@@ -360,9 +360,10 @@ export async function getOfferingAttendance(viewer: Viewer, offeringId: string) 
       startsAt: s.scheduleEntries.startsAt,
       endsAt: s.scheduleEntries.endsAt,
       kind: s.scheduleEntries.kind,
-      room: s.scheduleEntries.room,
+      room: s.rooms.name,
     })
     .from(s.scheduleEntries)
+    .leftJoin(s.rooms, eq(s.rooms.id, s.scheduleEntries.roomId))
     .where(and(eq(s.scheduleEntries.tenantId, viewer.tenantId), eq(s.scheduleEntries.offeringId, offeringId)))
     .orderBy(asc(s.scheduleEntries.weekday), asc(s.scheduleEntries.startsAt));
 

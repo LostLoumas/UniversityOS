@@ -67,7 +67,7 @@ export function ActionForm({
         )}
       </div>
       {(state.error || fieldErrors.length > 0) && !pending && (
-        <div role="alert" className="mt-3 rounded-xl bg-fail-soft px-3 py-2 text-[13px] text-fail">
+        <div role="alert" className="col-span-full mt-3 rounded-xl bg-fail-soft px-3 py-2 text-[13px] text-fail">
           {state.error && <p className="font-medium">{state.error}</p>}
           {fieldErrors.length > 0 && (
             <ul className="mt-1 space-y-0.5">

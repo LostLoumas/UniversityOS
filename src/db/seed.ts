@@ -25,7 +25,23 @@ const LATER_DEMO_STAFF = [
   },
 ];
 
-/** Adds missing demo staff to an existing demo university. Returns how many were added. */
+/** The demo university's rooms: seats, kind, building, and the faculty that looks after them (null: the whole university). */
+const DEMO_ROOMS: { name: string; capacity: number; kind: "sala" | "laboratorio" | "anfiteatro" | "outro"; building: string; faculty: "FE" | null }[] = [
+  { name: "Anfiteatro A", capacity: 120, kind: "anfiteatro", building: "Edifício Central", faculty: null },
+  { name: "Anfiteatro B", capacity: 150, kind: "anfiteatro", building: "Edifício Central", faculty: null },
+  { name: "Lab. Informática 1", capacity: 24, kind: "laboratorio", building: "Bloco D", faculty: "FE" },
+  { name: "Lab. Informática 2", capacity: 24, kind: "laboratorio", building: "Bloco D", faculty: "FE" },
+  { name: "Sala B-12", capacity: 40, kind: "sala", building: "Bloco B", faculty: null },
+  { name: "Sala B-14", capacity: 35, kind: "sala", building: "Bloco B", faculty: null },
+  { name: "Sala D-2", capacity: 30, kind: "sala", building: "Bloco D", faculty: "FE" },
+  { name: "Sala de Reuniões C-3", capacity: 8, kind: "outro", building: "Bloco C", faculty: null },
+];
+
+/**
+ * Brings an existing demo university up to date: adds missing demo staff and
+ * gives the demo rooms (carried over from the old free-text rooms) their
+ * seats, building and faculty. Returns how many staff were added.
+ */
 export async function topUpDemo(db: DB) {
   const { and, eq, inArray } = await import("drizzle-orm");
   const [inst] = await db.select({ id: s.institutions.id }).from(s.institutions).where(eq(s.institutions.slug, "palanca"));
@@ -34,6 +50,18 @@ export async function topUpDemo(db: DB) {
     .select({ email: s.users.email })
     .from(s.users)
     .where(and(eq(s.users.tenantId, inst.id), inArray(s.users.email, LATER_DEMO_STAFF.map((u) => u.email))));
+  const { isNull, sql } = await import("drizzle-orm");
+  const [fe] = await db.select({ id: s.faculties.id }).from(s.faculties).where(and(eq(s.faculties.tenantId, inst.id), eq(s.faculties.code, "FE")));
+  for (const r of DEMO_ROOMS) {
+    const details = { kind: r.kind, building: r.building, facultyId: r.faculty && fe ? fe.id : null };
+    const [found] = await db.select({ id: s.rooms.id }).from(s.rooms).where(and(eq(s.rooms.tenantId, inst.id), sql`lower(${s.rooms.name}) = lower(${r.name})`));
+    if (!found) await db.insert(s.rooms).values({ tenantId: inst.id, name: r.name, capacity: r.capacity, ...details });
+    else {
+      await db.update(s.rooms).set({ capacity: r.capacity }).where(and(eq(s.rooms.id, found.id), isNull(s.rooms.capacity)));
+      // Only rooms nobody has described yet (no building given).
+      await db.update(s.rooms).set(details).where(and(eq(s.rooms.id, found.id), isNull(s.rooms.building)));
+    }
+  }
   const missing = LATER_DEMO_STAFF.filter((u) => !present.some((p) => p.email === u.email));
   if (missing.length === 0) return 0;
   const passwordHash = await hashPassword(DEMO_PASSWORD);
@@ -417,7 +445,15 @@ export async function seed(db: DB) {
     ]);
   }
 
-  /* Timetable, exams, attendance for the current semester */
+  /* Rooms, timetable, exams, attendance for the current semester */
+  const roomRows = await db
+    .insert(s.rooms)
+    .values(DEMO_ROOMS.map((r) => ({ tenantId, name: r.name, capacity: r.capacity, kind: r.kind, building: r.building, facultyId: r.faculty ? fe.id : null })))
+    .returning();
+  const room = (name: string) => roomRows.find((r) => r.name === name)!.id;
+  // Mateus Kiala does research on Friday afternoons.
+  await db.insert(s.lecturerUnavailability).values({ tenantId, lecturerId: kiala.id, weekday: 5, startsAt: "14:00", endsAt: "18:00", note: "Investigação", createdBy: staff[0].id });
+
   const current = ["EI201", "EI202", "EI203", "EI204", "EI205"].map((c) => offeringByCode.get(c)!);
   const slots: [number, string, string, string, "teorica" | "pratica"][] = [
     [1, "08:00", "09:30", "Sala B-12", "teorica"],
@@ -434,34 +470,39 @@ export async function seed(db: DB) {
   const timetable = await db
     .insert(s.scheduleEntries)
     .values(
-    slots.map(([weekday, startsAt, endsAt, room, kind], i) => ({
+    slots.map(([weekday, startsAt, endsAt, roomName, kind], i) => ({
       tenantId,
       offeringId: current[i % current.length].id,
       weekday,
       startsAt,
       endsAt,
-      room,
+      roomId: room(roomName),
       kind,
     })),
     )
     .returning();
 
-  await db.insert(s.examSessions).values(
+  const exams = await db
+    .insert(s.examSessions)
+    .values(
     [
       ["EI204", "2026-12-11T09:00:00+01:00", "Anfiteatro A"],
       ["EI205", "2026-12-16T09:00:00+01:00", "Sala B-14"],
       ["EI203", "2027-01-26T08:30:00+01:00", "Anfiteatro A"],
       ["EI202", "2027-01-29T08:30:00+01:00", "Lab. Informática 1"],
       ["EI201", "2027-02-03T08:30:00+01:00", "Anfiteatro B"],
-    ].map(([code, startsAt, room]) => ({
+    ].map(([code, startsAt, roomName]) => ({
       tenantId,
       offeringId: offeringByCode.get(code)!.id,
       // December's are the semester's tests (frequências); the exam epoch starts in late January.
       kind: startsAt < "2027" ? ("frequencia" as const) : ("exame" as const),
       startsAt: new Date(startsAt),
-      room,
+      roomId: room(roomName),
     })),
-  );
+    )
+    .returning();
+  // Isabel Cassoma helps watch over the first frequência, in the big anfiteatro.
+  await db.insert(s.examInvigilators).values({ tenantId, examId: exams[0].id, lecturerId: cassoma.id, assignedBy: staff[0].id });
 
   // Eight weeks of submitted roll calls, one lesson a week per discipline (its
   // first timetable slot). Later lessons are left for the docente to record.

@@ -593,7 +593,7 @@ export const examSessions = pgTable(
     epoch: assessmentEpoch("epoch").notNull().default("normal"),
     startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
     durationMinutes: smallint("duration_minutes").notNull().default(120),
-    room: text("room"),
+    roomId: uuid("room_id").references(() => rooms.id),
   },
   (t) => [index("exam_sessions_tenant_idx").on(t.tenantId, t.startsAt)],
 );
@@ -609,10 +609,76 @@ export const scheduleEntries = pgTable(
     weekday: smallint("weekday").notNull(), // 1 = segunda … 6 = sábado
     startsAt: time("starts_at").notNull(),
     endsAt: time("ends_at").notNull(),
-    room: text("room"),
+    roomId: uuid("room_id").references(() => rooms.id),
     kind: text("kind").$type<"teorica" | "pratica">().notNull(),
   },
   (t) => [index("schedule_tenant_idx").on(t.tenantId, t.offeringId)],
+);
+
+/**
+ * A room (sala, laboratório, anfiteatro) that lessons and exams are held in.
+ * Names are unique without regard to case. A room with no capacity yet (one
+ * carried over from the old free-text rooms) is not checked against turma
+ * sizes until the Secretaria sets it. Retired rooms stay for the history but
+ * can't be booked.
+ */
+export const rooms = pgTable(
+  "rooms",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    name: text("name").notNull(),
+    capacity: smallint("capacity"),
+    kind: text("kind").$type<"sala" | "laboratorio" | "anfiteatro" | "outro">().notNull().default("sala"),
+    building: text("building"),
+    /** The faculty that looks after the room; null for rooms shared by the whole university. */
+    facultyId: uuid("faculty_id").references(() => faculties.id),
+    active: boolean("active").notNull().default(true),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("rooms_name_uq").on(t.tenantId, sql`lower(${t.name})`), check("rooms_capacity_ck", sql`${t.capacity} is null or ${t.capacity} > 0`)],
+);
+
+/**
+ * When a docente can't teach, every week (e.g. Tuesday mornings): no lesson
+ * of theirs can be timetabled then. Kept by the docente or the Secretaria.
+ */
+export const lecturerUnavailability = pgTable(
+  "lecturer_unavailability",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    lecturerId: uuid("lecturer_id")
+      .notNull()
+      .references(() => lecturers.id, { onDelete: "cascade" }),
+    weekday: smallint("weekday").notNull(), // 1 = segunda … 6 = sábado
+    startsAt: time("starts_at").notNull(),
+    endsAt: time("ends_at").notNull(),
+    /** Only in this semester; null for every semester. */
+    semesterId: uuid("semester_id").references(() => semesters.id, { onDelete: "cascade" }),
+    note: text("note"),
+    createdBy: uuid("created_by").references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [index("lecturer_unavailability_idx").on(t.tenantId, t.lecturerId, t.weekday)],
+);
+
+/** Docentes who watch over (vigiam) a test or exam. */
+export const examInvigilators = pgTable(
+  "exam_invigilators",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    examId: uuid("exam_id")
+      .notNull()
+      .references(() => examSessions.id, { onDelete: "cascade" }),
+    lecturerId: uuid("lecturer_id")
+      .notNull()
+      .references(() => lecturers.id, { onDelete: "cascade" }),
+    assignedBy: uuid("assigned_by").references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("exam_invigilators_uq").on(t.examId, t.lecturerId), index("exam_invigilators_lecturer_idx").on(t.tenantId, t.lecturerId)],
 );
 
 /**

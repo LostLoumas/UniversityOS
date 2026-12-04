@@ -30,7 +30,7 @@ export const AUDIT_GROUPS = {
   pautas: { label: "Pautas", prefixes: ["pauta."] },
   presencas: { label: "Presenças", prefixes: ["presenca."] },
   documentos: { label: "Documentos", prefixes: ["documento."] },
-  horarios: { label: "Horários e provas", prefixes: ["horario.", "prova."] },
+  horarios: { label: "Horários e provas", prefixes: ["horario.", "prova.", "sala.", "indisponibilidade."] },
   estrutura: { label: "Estrutura", prefixes: ["estrutura."] },
   tesouraria: { label: "Tesouraria", prefixes: ["pagamento.", "factura."] },
   definicoes: { label: "Definições e regras", prefixes: ["definicoes.", "regulamento.", "propinas."] },

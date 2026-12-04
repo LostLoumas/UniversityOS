@@ -341,7 +341,7 @@ export async function getUpcomingExams(viewer: Viewer, limit = 5) {
       id: s.examSessions.id,
       kind: s.examSessions.kind,
       startsAt: s.examSessions.startsAt,
-      room: s.examSessions.room,
+      room: s.rooms.name,
       epoch: s.examSessions.epoch,
       durationMinutes: s.examSessions.durationMinutes,
       discipline: s.disciplines.name,
@@ -350,6 +350,7 @@ export async function getUpcomingExams(viewer: Viewer, limit = 5) {
     .innerJoin(s.offeringEnrollments, eq(s.offeringEnrollments.offeringId, s.examSessions.offeringId))
     .innerJoin(s.offerings, eq(s.offerings.id, s.examSessions.offeringId))
     .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+    .leftJoin(s.rooms, eq(s.rooms.id, s.examSessions.roomId))
     .where(
       and(
         eq(s.examSessions.tenantId, viewer.tenantId),
@@ -371,13 +372,14 @@ export async function getTimetable(viewer: Viewer) {
       weekday: s.scheduleEntries.weekday,
       startsAt: s.scheduleEntries.startsAt,
       endsAt: s.scheduleEntries.endsAt,
-      room: s.scheduleEntries.room,
+      room: s.rooms.name,
       kind: s.scheduleEntries.kind,
       discipline: s.disciplines.name,
       lecturer: s.users.fullName,
     })
     .from(s.scheduleEntries)
     .innerJoin(s.offeringEnrollments, eq(s.offeringEnrollments.offeringId, s.scheduleEntries.offeringId))
+    .leftJoin(s.rooms, eq(s.rooms.id, s.scheduleEntries.roomId))
     .innerJoin(s.offerings, eq(s.offerings.id, s.scheduleEntries.offeringId))
     .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
     .leftJoin(s.lecturers, eq(s.lecturers.id, s.offerings.lecturerId))

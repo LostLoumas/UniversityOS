@@ -85,6 +85,27 @@
       "when": 1796356544499,
       "tag": "0011_exam_session_kind",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796358176448,
+      "tag": "0012_rooms_and_availability",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796358193481,
+      "tag": "0013_drop_free_text_rooms",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796359567358,
+      "tag": "0014_room_details_and_invigilators",
+      "breakpoints": true
     }
   ]
 }

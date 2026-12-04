@@ -12,6 +12,7 @@ export default function LecturerLayout({ children }: LayoutProps<"/docente">) {
     <StaffShell area="Docente" areaKey="docente" links={[
         { href: "/docente", label: "Pautas", exact: true, also: "/docente/pautas" },
         { href: "/docente/presencas", label: "Presenças" },
+        { href: "/docente/horario", label: "Horário" },
       ]}>
       {children}
     </StaffShell>

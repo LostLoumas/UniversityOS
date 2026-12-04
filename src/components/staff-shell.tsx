@@ -73,12 +73,13 @@ export function StaffShell({
   return (
     <div className="min-h-dvh">
       <header className="no-print sticky top-0 z-30 border-b border-line bg-surface/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-4 px-4 md:gap-6 md:px-8">
-          <Link href={links[0].href} className="shrink-0">
+        {/* On phones the area's pages get a row of their own under the name. */}
+        <div className="mx-auto flex max-w-[1200px] flex-wrap items-center gap-x-4 px-4 md:h-14 md:flex-nowrap md:gap-6 md:px-8">
+          <Link href={links[0].href} className="flex h-14 shrink-0 items-center md:h-auto">
             <span className="font-display text-[19px] font-medium tracking-tight">UniversityOS</span>
             <span className="ml-2 hidden text-[12px] font-medium text-ink-3 sm:inline">{area}</span>
           </Link>
-          <Suspense fallback={<nav className="flex-1" aria-hidden />}>
+          <Suspense fallback={<nav className="order-last h-10 w-full md:order-none md:h-auto md:w-auto md:flex-1" aria-hidden />}>
             <NavLinks links={links} />
           </Suspense>
           <div className="ml-auto flex shrink-0 items-center gap-3">

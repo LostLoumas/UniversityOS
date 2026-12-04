@@ -829,7 +829,11 @@ export async function listActivity(
                 ? `/academico/documentos/${id}`
                 : type === "horario"
                   ? `/academico/horarios?turma=${id}`
-                  : null;
+                  : type === "sala"
+                    ? "/academico/horarios/salas"
+                    : type === "docente"
+                      ? "/academico/horarios/docentes"
+                      : null;
 
   const entries: ActivityEntry[] = [
     ...general.map((g) => ({
