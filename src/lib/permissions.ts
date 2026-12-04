@@ -20,7 +20,27 @@ export const PERMISSIONS = {
   "pautas.publicar": { group: "Pautas", label: "Publicar pautas", hint: "Tornar as notas visíveis aos estudantes." },
   "regulamento.editar": { group: "Pautas", label: "Alterar o regulamento de avaliação", hint: "Escala, ponderações e regras de exame." },
   "estudantes.registar": { group: "Secretaria", label: "Registar estudantes", hint: "Registo, importação e códigos de acesso de estudantes." },
-  "propinas.editar": { group: "Finanças", label: "Definir planos de propinas", hint: "Valores de matrícula e propina por curso." },
+  "propinas.editar": { group: "Tesouraria", label: "Definir planos de propinas", hint: "Valores de matrícula e propina por curso." },
+  "pagamentos.registar": {
+    group: "Tesouraria",
+    label: "Registar pagamentos",
+    hint: "Receber pagamentos, emitir recibos e consultar a conta corrente dos estudantes.",
+  },
+  "pagamentos.anular": {
+    group: "Tesouraria",
+    label: "Anular pagamentos",
+    hint: "Reverter um pagamento registado por engano, com motivo. O registo original fica guardado.",
+  },
+  "facturas.anular": {
+    group: "Tesouraria",
+    label: "Anular cobranças",
+    hint: "Cancelar uma propina, matrícula ou multa que não tenha pagamentos, com motivo.",
+  },
+  "tesouraria.relatorios": {
+    group: "Tesouraria",
+    label: "Ver relatórios da tesouraria",
+    hint: "Dívidas, fecho de caixa diário e totais por meio de pagamento.",
+  },
   "admin.estrutura": { group: "Administração", label: "Gerir a estrutura académica", hint: "Faculdades, cursos, plano curricular, calendário e turmas." },
   "admin.definicoes": { group: "Administração", label: "Alterar os dados da universidade", hint: "Identificação, contactos e regras gerais." },
   "admin.actividade": { group: "Administração", label: "Ver o registo de actividade", hint: "Quem fez o quê e quando." },
@@ -53,7 +73,10 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   student: [],
   lecturer: [],
   academic_admin: ["pautas.validar", "pautas.publicar", "regulamento.editar", "estudantes.registar", "propinas.editar"],
-  finance: ["propinas.editar"],
+  // Reversing payments and cancelling charges are granted individually (e.g. to
+  // the head of the Tesouraria): role defaults can only be added to, never
+  // taken away, so they hold what every cashier needs and nothing more.
+  finance: ["propinas.editar", "pagamentos.registar", "tesouraria.relatorios"],
   institution_admin: ALL_PERMISSIONS,
 };
 
@@ -61,7 +84,16 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
 export const GRANTABLE: readonly Permission[] = ALL_PERMISSIONS.filter((p) => p !== "admin.utilizadores");
 
 /** Permissions that can be exercised inside one faculty or course. */
-export const SCOPABLE: readonly Permission[] = ["pautas.validar", "pautas.publicar", "estudantes.registar", "propinas.editar"];
+export const SCOPABLE: readonly Permission[] = [
+  "pautas.validar",
+  "pautas.publicar",
+  "estudantes.registar",
+  "propinas.editar",
+  "pagamentos.registar",
+  "pagamentos.anular",
+  "facturas.anular",
+  "tesouraria.relatorios",
+];
 
 /** Roles that may be limited to a faculty or course. */
 export const SCOPABLE_ROLES: readonly Role[] = ["lecturer", "academic_admin", "finance"];

@@ -118,7 +118,7 @@ export default async function UserPage({ params }: PageProps<"/admin/utilizadore
             <Card>
               <CardHeader
                 title="Âmbito"
-                subtitle="Limite esta pessoa a uma faculdade ou a um curso. Dentro dele valida e publica pautas, regista estudantes e define propinas, conforme as permissões abaixo; o resto da universidade deixa de lhe aparecer."
+                subtitle="Limite esta pessoa a uma faculdade ou a um curso. Dentro dele valida e publica pautas, regista estudantes, define propinas e trata dos pagamentos, conforme as permissões abaixo; o resto da universidade deixa de lhe aparecer."
               />
               <ActionForm action={setScopeAction.bind(null, user.id)} submitLabel="Guardar âmbito" variant="quiet" className="px-5 pb-5" footerClassName="mt-3">
                 <label htmlFor="scope" className="sr-only">

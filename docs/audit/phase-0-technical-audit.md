@@ -4,7 +4,7 @@ Branch audited: `feat/angolan-student-portal` at `a2b9b89` (3 December 2026).
 Scope: schema and migrations, authentication and sessions, roles and permissions, the data-access layer (DAL), every workflow, fees, grading, notifications and audit, demo data, tests, production configuration.
 No code was changed during this audit.
 
-> **Status, 4 December 2026:** Phase 1 step 0 is done: S1 (production guard), S2 and S8 (sign-in and activation throttling), S3 (one answer for every sign-in failure) and T3 (CI). Step 1 is done: D1, D2 and D3 (payments ledger, migration `0005_payments_ledger`). While doing it, a further bug was found and fixed: the late-fee rules' "already paid" subquery compared `payments.invoice_id` with the payment's own id, so every invoice counted as unpaid; with partial payments this would have fined the full amount. The rest of this report is unchanged and describes the code as audited.
+> **Status, 4 December 2026:** Phase 1 step 0 is done: S1 (production guard), S2 and S8 (sign-in and activation throttling), S3 (one answer for every sign-in failure) and T3 (CI). Step 1 is done: D1, D2 and D3 (payments ledger, migration `0005_payments_ledger`). While doing it, a further bug was found and fixed: the late-fee rules' "already paid" subquery compared `payments.invoice_id` with the payment's own id, so every invoice counted as unpaid; with partial payments this would have fined the full amount. Step 2 is done: permissions `pagamentos.registar`, `pagamentos.anular`, `facturas.anular` and `tesouraria.relatorios` (the fourth, for cancelling charges, was added to the plan's three because step 3 needs it). The rest of this report is unchanged and describes the code as audited.
 
 ## How to read this report
 

@@ -23,7 +23,7 @@ Everything is in Portuguese (Angola): amounts in Kwanza (Kz), dates as DD/MM/YYY
 | Activity log | Administrador | Sign-ins, failed attempts (the first of a burst and the lock), account and permission changes, registrations, structure and settings changes, every pauta step | `/admin/actividade` |
 | Payment reminders and late fees | Automatic | Notice N days before each due date; one late fee per late propina, from a start date | Student portal, `/api/tarefas/propinas` |
 
-Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → production guards and sign-in throttling → payments ledger.
+Built in this order (`git log --oneline`): student portal and grade workflow → student registration and activation → Administração area → faculty/course scope, reminders and late fees → production guards and sign-in throttling → payments ledger → Tesouraria permissions.
 
 The full technical audit, with what is still missing and the plan for the Tesouraria, is in [docs/audit/phase-0-technical-audit.md](docs/audit/phase-0-technical-audit.md).
 
@@ -97,7 +97,7 @@ Sign-in throttling counts failures per email and per client address. The address
 
 ## Scripts and tests
 
-- `npm test`: 93 tests in 11 files, against an in-memory database seeded with the demo university:
+- `npm test`: 98 tests in 12 files, against an in-memory database seeded with the demo university:
   - grading engine and its examples;
   - registration rules and CSV parsing;
   - the grade workflow, including notifications;
@@ -107,6 +107,7 @@ Sign-in throttling counts failures per email and per client address. The address
   - adding missing demo accounts to an existing demo database;
   - sign-in and activation through the real server actions: identical errors, account and address locks, suspended accounts;
   - the production configuration check;
+  - the Tesouraria permissions: role defaults, individual grants, scope;
   - the payments ledger: invoice status from payments, reversals, receipt numbering under concurrency, the database's refusals, and late fees on partly paid propinas.
 - `npm run typecheck`, `npm run lint`, `npm run build`
 - CI (`.github/workflows/ci.yml`) runs lint, type check, tests, a check that every schema change has a migration, and the build on every pull request and on `main`.
@@ -198,6 +199,8 @@ The university administrator works at `/admin` (demo account *Administração*).
 **Staff accounts** (`/admin/utilizadores`): create docentes, Secretaria Académica, Tesouraria and administrator accounts. Each gets an institutional email and, for docentes, a staff number (`D0001`…), then activates with a printed code exactly like students do (email + BI + code at `/ativar`). From a person's page the administrator can change the role (which ends their open sessions), issue a new access code, or suspend the account with a reason. A suspended account can't sign in and its sessions end at once; nothing is deleted, so grades and records keep their author. Nobody can change their own role or suspend themselves, and the last active administrator is protected. Students are listed here too, but they are registered by the Secretaria.
 
 **Permissions** (`/admin/permissoes`, rules in `src/lib/permissions.ts`): every role carries a fixed set of permissions, and an administrator can grant individual people extra ones, for example letting a head of department validate pautas. Checks are enforced in the data layer, not only by hiding links.
+
+The Tesouraria permissions are ready for the payment screens to come: *registar pagamentos* and *ver relatórios da tesouraria* belong to every Tesouraria account; *anular pagamentos* and *anular cobranças* are granted to individual people (for example the head of the Tesouraria), because a role's defaults can only be added to, never taken away. The administrator holds all of them. All four work inside a faculty or course scope.
 
 | Permission | Secretaria Académica | Tesouraria | Administrador |
 |---|---|---|---|

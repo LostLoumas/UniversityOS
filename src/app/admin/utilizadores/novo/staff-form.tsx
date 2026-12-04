@@ -142,7 +142,7 @@ function StaffForm({ domain, departments, scopes, institution, origin, onNext }:
       {SCOPABLE_ROLES.includes(role) && (
         <FormSection
           title="Âmbito"
-          description={`Limite esta pessoa a uma faculdade ou a um curso: só valida e publica pautas, regista estudantes e define propinas dentro dele. Com âmbito, perde o que é da universidade inteira (${PERMISSIONS["regulamento.editar"].label.toLowerCase()} e a administração).`}
+          description={`Limite esta pessoa a uma faculdade ou a um curso: só valida e publica pautas, regista estudantes, define propinas e trata dos pagamentos dentro dele. Com âmbito, perde o que é da universidade inteira (${PERMISSIONS["regulamento.editar"].label.toLowerCase()} e a administração).`}
         >
           <FormField label="Trabalha para" required={false} error={err.scope} className="sm:col-span-2">
             <ScopeSelect options={scopes} defaultValue={v?.scope ?? ""} />
