@@ -16,11 +16,14 @@ import {
   TimetableError,
 } from "@/lib/dal/timetable";
 import type { FormState } from "@/lib/form-state";
+import { parseTime } from "@/lib/attendance";
+import { parseCalendarDate } from "@/lib/calendar";
+import { CalendarError, cancelLecturerLessonsOn } from "@/lib/dal/calendar";
 
 const str = (form: FormData, k: string) => String(form.get(k) ?? "").trim();
 
 const fail = (e: unknown): FormState => {
-  if (e instanceof TimetableError) return { error: e.message, fieldErrors: e.fieldErrors, at: Date.now() };
+  if (e instanceof TimetableError || e instanceof CalendarError) return { error: e.message, fieldErrors: e.fieldErrors, at: Date.now() };
   throw e;
 };
 
@@ -37,6 +40,8 @@ function safeBack(back: string) {
   if (!back.startsWith("/academico/horarios") && !back.startsWith("/docente/horario")) return "/academico/horarios";
   const url = new URL(back, "http://x");
   url.searchParams.delete("feito");
+  url.searchParams.delete("choques");
+  url.searchParams.delete("canceladas");
   return `${url.pathname}${url.search}`;
 }
 
@@ -83,7 +88,9 @@ export async function saveExamAction(examId: string | null, back: string, _: For
   }
   // Fewer people watching than its students need: said in the banner, and flagged on the test.
   const short = staffing.needed > staffing.watching ? "-faltam-vigilantes" : "";
-  done(safeBack(back), `${examId ? "prova-alterada" : "prova-marcada"}${short}`);
+  // Students who sit another test then: allowed, said in a second banner and flagged on both tests.
+  const clash = staffing.clashingStudents > 0 ? `&choques=${staffing.clashingStudents}` : "";
+  done(safeBack(back), `${examId ? "prova-alterada" : "prova-marcada"}${short}${clash}`);
 }
 
 export async function deleteExamAction(examId: string, back: string): Promise<FormState> {
@@ -149,26 +156,46 @@ const periodInput = (form: FormData) => ({
   onDate: str(form, "semesterId") === "dia" ? str(form, "onDate") || "-" : "",
 });
 
+/**
+ * A single day off may also cancel the docente's lessons then (the checkbox):
+ * done after the day is recorded. Returns how many were cancelled.
+ */
+async function cancelDayOff(viewer: Awaited<ReturnType<typeof requireRole>>, lecturerId: string | null, form: FormData) {
+  const input = periodInput(form);
+  if (!input.onDate || form.get("cancelLessons") !== "on") return null;
+  const date = parseCalendarDate(input.onDate);
+  const startsAt = parseTime(input.startsAt);
+  const endsAt = parseTime(input.endsAt);
+  if (!date || !startsAt || !endsAt) return null;
+  return cancelLecturerLessonsOn(viewer, lecturerId, date, startsAt, endsAt, input.note || "o docente não está disponível nesse dia");
+}
+
+const dayOff = (cancelled: number | null) => (cancelled === null ? "indisponibilidade-marcada" : `indisponibilidade-marcada&canceladas=${cancelled}`);
+
 /** The Secretaria, for any docente in its âmbito. */
 export async function addUnavailabilityAction(_: FormState, form: FormData): Promise<FormState> {
   const viewer = await requirePermission("horarios.gerir");
+  let cancelled: number | null;
   try {
     await addUnavailability(viewer, str(form, "lecturerId"), periodInput(form));
+    cancelled = await cancelDayOff(viewer, str(form, "lecturerId"), form);
   } catch (e) {
     return fail(e);
   }
-  done("/academico/horarios/docentes", "indisponibilidade-marcada");
+  done("/academico/horarios/docentes", dayOff(cancelled));
 }
 
 /** A docente, about themself. */
 export async function addMyUnavailabilityAction(_: FormState, form: FormData): Promise<FormState> {
   const viewer = await requireRole("lecturer");
+  let cancelled: number | null;
   try {
     await addUnavailability(viewer, null, periodInput(form));
+    cancelled = await cancelDayOff(viewer, null, form);
   } catch (e) {
     return fail(e);
   }
-  done("/docente/horario", "indisponibilidade-marcada");
+  done("/docente/horario", dayOff(cancelled));
 }
 
 /** Either; `back` says which page to return to. */

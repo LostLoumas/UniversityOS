@@ -2,9 +2,10 @@ import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { requireRole } from "@/lib/auth";
 import { getMyAttendance } from "@/lib/dal/attendance";
-import { Card, EmptyState, PageHeader } from "@/components/ui";
+import { Card, EmptyState, PageHeader, Pill } from "@/components/ui";
 import { CountsLine, RateBar, RateFigure, StandingPill } from "@/components/attendance-parts";
-import { formatRate } from "@/lib/attendance";
+import { allowanceText, formatRate } from "@/lib/attendance";
+import { formatDate } from "@/lib/locale";
 
 export const metadata = { title: "Presenças" };
 
@@ -31,8 +32,11 @@ export default async function PresencasPage() {
             <p key={r.offeringId}>
               <b>{r.discipline}:</b> {formatRate(r.summary.rate)}
               {r.summary.standing === "limite"
-                ? ` — abaixo do mínimo de ${policy.minPercent}%. Se tem faltas por justificar, peça a justificação.`
-                : ` — perto do mínimo de ${policy.minPercent}%.`}
+                ? ` — abaixo do mínimo de ${policy.minPercent}%.${
+                    r.admitted ? " A Secretaria admitiu-o ao exame mesmo assim." : " Se tem faltas por justificar, peça a justificação."
+                  }`
+                : ` — perto do mínimo de ${policy.minPercent}%.${r.admitted ? " Está admitido ao exame pela Secretaria." : ""}`}
+              {!r.admitted && r.allowance && ` ${allowanceText(r.allowance, r.summary.standing)} Contas até ${formatDate(r.allowance.until)}.`}
             </p>
           ))}
         </div>
@@ -69,6 +73,7 @@ export default async function PresencasPage() {
                     <p className="font-medium">{r.discipline}</p>
                     <span className="flex items-center gap-2">
                       {r.summary.total > 0 && r.summary.standing !== "regular" && <StandingPill standing={r.summary.standing} />}
+                      {r.admitted && <Pill t="rio">Admitido ao exame</Pill>}
                       <RateFigure rate={r.summary.rate} standing={r.summary.standing} className="text-[17px]" />
                       <ChevronRight className="size-4 text-ink-3" />
                     </span>
@@ -80,6 +85,11 @@ export default async function PresencasPage() {
                     <p className="mt-2 text-[12px] text-ink-3">Ainda sem aulas submetidas.</p>
                   ) : (
                     <CountsLine summary={r.summary} className="mt-2" />
+                  )}
+                  {r.allowance && (
+                    <p className={`mt-1 text-[12px] ${r.allowance.left < 0 ? "text-fail" : r.allowance.left <= 1 ? "text-warn" : "text-ink-2"}`}>
+                      {allowanceText(r.allowance, r.summary.standing)} Até {formatDate(r.allowance.until)}, {r.allowance.planned} aulas previstas.
+                    </p>
                   )}
                 </Link>
               </li>

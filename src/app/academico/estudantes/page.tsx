@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { FileSpreadsheet, Search, UserPlus } from "lucide-react";
+import { FileSpreadsheet, RefreshCw, Search, UserPlus } from "lucide-react";
 import { requirePermission } from "@/lib/auth";
 import { listStudents, type StudentFilter } from "@/lib/dal/registration";
 import { Card, EmptyState, PageHeader, Pager, Pill, Segmented } from "@/components/ui";
@@ -48,6 +48,9 @@ export default async function StudentsPage({ searchParams }: PageProps<"/academi
         description="Registe estudantes um a um ou importe a lista de admitidos. Cada estudante recebe um código para activar a conta."
         actions={
           <>
+            <Link href="/academico/estudantes/renovar" className="btn btn-quiet">
+              <RefreshCw size={16} /> Renovar matrículas
+            </Link>
             <Link href="/academico/estudantes/importar" className="btn btn-quiet">
               <FileSpreadsheet size={16} /> Importar folha
             </Link>
@@ -74,7 +77,14 @@ export default async function StudentsPage({ searchParams }: PageProps<"/academi
           </form>
           <p className="text-[13px] text-ink-3">
             {total} {total === 1 ? "estudante" : "estudantes"}
-            {filter === "por_renovar" && academicYear && <> sem matrícula em {academicYear}</>}
+            {filter === "por_renovar" && academicYear && (
+              <>
+                {" "}sem matrícula em {academicYear} ·{" "}
+                <Link href="/academico/estudantes/renovar" className="font-semibold text-rio">
+                  renovar por turma
+                </Link>
+              </>
+            )}
           </p>
         </div>
         {students.length === 0 ? (

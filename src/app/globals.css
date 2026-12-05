@@ -219,6 +219,329 @@
   }
 }
 
+/* ——— Front page (components/landing) ———
+ * Everything moves with CSS: an entrance on load, then reveals tied to
+ * scrolling where the browser supports it (elsewhere the content simply shows).
+ * With reduced motion nothing moves, and the hero grade shows its final value.
+ */
+@property --g {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 14;
+}
+@property --gi {
+  syntax: "<integer>";
+  inherits: true;
+  initial-value: 14;
+}
+@property --tone {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #1d7448;
+}
+
+.lp {
+  interpolate-size: allow-keywords;
+}
+.lp-section {
+  scroll-margin-top: 72px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:has(.lp) {
+    scroll-behavior: smooth;
+  }
+}
+
+/* The header gains a surface once the page scrolls. */
+.lp-header {
+  background: color-mix(in oklab, var(--color-canvas) 72%, transparent);
+  backdrop-filter: saturate(1.4) blur(14px);
+  -webkit-backdrop-filter: saturate(1.4) blur(14px);
+}
+@supports (animation-timeline: scroll()) {
+  .lp-header {
+    animation: lp-header linear both;
+    animation-timeline: scroll();
+    animation-range: 0 120px;
+  }
+}
+@keyframes lp-header {
+  to {
+    border-color: var(--color-line);
+    background: color-mix(in oklab, var(--color-canvas) 88%, transparent);
+  }
+}
+
+/* A soft light behind the hero, in the brand's teal. */
+.lp-glow {
+  background:
+    radial-gradient(60% 55% at 78% 30%, color-mix(in oklab, var(--color-rio-soft) 90%, transparent), transparent 70%),
+    radial-gradient(40% 40% at 10% 0%, color-mix(in oklab, var(--color-pass-soft) 70%, transparent), transparent 70%);
+}
+
+/* Entrance on load */
+@keyframes lp-in {
+  from {
+    opacity: 0;
+    translate: 0 14px;
+    filter: blur(6px);
+  }
+}
+.lp-in {
+  animation: lp-in 900ms var(--ease-out-soft) both;
+}
+.lp-word {
+  display: inline-block;
+  overflow: clip;
+  overflow-clip-margin: 0.12em;
+  padding-bottom: 0.08em;
+  margin-bottom: -0.08em;
+  vertical-align: top;
+}
+.lp-word > span {
+  display: inline-block;
+  animation: lp-word 1000ms var(--ease-out-soft) both;
+}
+@keyframes lp-word {
+  from {
+    translate: 0 105%;
+    rotate: 4deg;
+  }
+}
+.lp-card-in {
+  animation: lp-card 1100ms var(--ease-out-soft) both;
+}
+@keyframes lp-card {
+  from {
+    opacity: 0;
+    translate: 0 28px;
+    scale: 0.96;
+  }
+}
+.lp-satellite {
+  animation:
+    lp-sat 900ms var(--ease-out-soft) both,
+    lp-float 6s ease-in-out infinite alternate;
+}
+@keyframes lp-sat {
+  from {
+    opacity: 0;
+    scale: 0.9;
+    filter: blur(4px);
+  }
+}
+@keyframes lp-float {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: 0 -8px;
+  }
+}
+
+/* The hero grade: 0 → 9 (época normal), a pause, then 14 in the recurso. */
+.lp-grade {
+  --g: 14;
+  --gi: 14;
+  --tone: var(--color-pass);
+  animation:
+    lp-grade 3600ms var(--ease-out-soft) 700ms both,
+    lp-tone 3600ms linear 700ms both;
+}
+@keyframes lp-grade {
+  0% {
+    --g: 0;
+    --gi: 0;
+  }
+  40% {
+    --g: 9;
+    --gi: 9;
+  }
+  58% {
+    --g: 9;
+    --gi: 9;
+  }
+  100% {
+    --g: 14;
+    --gi: 14;
+  }
+}
+@keyframes lp-tone {
+  0%,
+  59% {
+    --tone: #b03a2e;
+  }
+  63%,
+  100% {
+    --tone: #1d7448;
+  }
+}
+.lp-num {
+  color: var(--tone);
+  counter-reset: grade var(--gi);
+}
+.lp-num::after {
+  content: counter(grade);
+}
+.lp-fill {
+  width: calc(var(--g) * 5%);
+  background: var(--tone);
+}
+.lp-marker {
+  left: calc(var(--g) * 5%);
+  background: var(--tone);
+  box-shadow:
+    0 1px 3px rgb(0 0 0 / 0.2),
+    0 0 0 6px color-mix(in oklab, var(--tone) 18%, transparent);
+}
+.lp-st {
+  transition: none;
+}
+.lp-st-fail {
+  opacity: 0;
+  animation: lp-st-fail 3600ms linear 700ms both;
+}
+.lp-st-pass {
+  animation: lp-st-pass 3600ms linear 700ms both;
+}
+@keyframes lp-st-fail {
+  0%,
+  58% {
+    opacity: 1;
+    translate: 0 0;
+  }
+  64%,
+  100% {
+    opacity: 0;
+    translate: 0 -8px;
+  }
+}
+@keyframes lp-st-pass {
+  0%,
+  60% {
+    opacity: 0;
+    translate: 0 8px;
+  }
+  66%,
+  100% {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.lp-play[data-wait] *,
+.lp-play[data-wait] {
+  animation-play-state: paused !important;
+}
+
+/* Buttons: the arrow leans forward on hover. */
+.lp-cta .lp-cta-arrow {
+  transition: translate 260ms var(--ease-out-soft);
+}
+.lp-cta:hover .lp-cta-arrow {
+  translate: 3px 0;
+}
+.lp .btn {
+  transition:
+    background-color 200ms var(--ease-out-soft),
+    box-shadow 200ms var(--ease-out-soft),
+    translate 200ms var(--ease-out-soft),
+    transform 120ms var(--ease-out-soft);
+}
+.lp .btn:hover {
+  translate: 0 -1px;
+}
+.lp .btn-primary:hover {
+  box-shadow: 0 10px 24px -12px color-mix(in oklab, var(--color-rio) 80%, transparent);
+}
+
+/* Role tabs: the panel and its picture settle in when a tab is chosen. */
+.lp-panel-in {
+  animation: lp-in 700ms var(--ease-out-soft) both;
+}
+.lp-bar {
+  transform-origin: left center;
+  animation: ruler-fill 1100ms var(--ease-out-soft) both;
+}
+.lp-pop {
+  animation: lp-pop 500ms var(--ease-out-soft) both;
+}
+@keyframes lp-pop {
+  from {
+    scale: 0.6;
+    opacity: 0;
+  }
+}
+
+/* FAQ: answers open and close smoothly where ::details-content exists. */
+.lp-faq::details-content {
+  block-size: 0;
+  overflow: clip;
+  transition:
+    block-size 380ms var(--ease-out-soft),
+    content-visibility 380ms allow-discrete;
+}
+.lp-faq[open]::details-content {
+  block-size: auto;
+}
+
+/* Reveals tied to scrolling */
+@supports (animation-timeline: view()) {
+  .lp-reveal {
+    animation: lp-in linear both;
+    animation-timeline: view();
+    animation-range: entry 5% entry 60%;
+  }
+  .lp-ruler > span {
+    transform-origin: bottom;
+    animation: lp-tick linear both;
+    animation-timeline: view();
+  }
+  .lp-ruler > span {
+    animation-range: entry calc(var(--i) * 2%) cover calc(20% + var(--i) * 1.2%);
+  }
+  .lp-steps-fill {
+    transform-origin: left center;
+    animation: lp-grow linear both;
+    animation-timeline: view();
+    animation-range: entry 20% cover 55%;
+  }
+  .lp-steps-fill-v {
+    transform-origin: top center;
+    animation: lp-grow-v linear both;
+    animation-timeline: view();
+    animation-range: entry 30% exit 40%;
+  }
+  .lp-closing-ruler > span {
+    transform-origin: bottom;
+    animation: lp-tick linear both;
+    animation-timeline: view();
+    animation-range: entry 10% cover 40%;
+  }
+}
+@keyframes lp-tick {
+  from {
+    scale: 1 0;
+  }
+}
+@keyframes lp-grow-v {
+  from {
+    scale: 1 0;
+  }
+}
+@keyframes lp-grow {
+  from {
+    scale: 0 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp *,
+  .lp-header {
+    animation: none !important;
+  }
+}
+
 @media print {
   body {
     background: white;

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { pastDue, workingDaysBetween } from "@/lib/documents";
@@ -40,13 +40,16 @@ async function latestRequest(kind: string) {
   const [d] = await db
     .select()
     .from(schema.academicDocuments)
-    .where(and(eq(schema.academicDocuments.studentId, studentId), eq(schema.academicDocuments.kind, kind as "declaracao_frequencia")))
+    .where(and(eq(schema.academicDocuments.studentId, studentId), eq(schema.academicDocuments.kind, kind)))
     .orderBy(desc(schema.academicDocuments.requestedAt))
     .limit(1);
   return d;
 }
 
 beforeAll(async () => {
+  // These tests follow the request steps; emolumentos are covered in document-fees.test.ts.
+  const db0 = await getDb();
+  await db0.execute(sql`update document_types set fee_cents = 0`);
   student = await viewerFor("estudante@unipalanca.test");
   secretaria = await viewerFor("academico@unipalanca.test");
   lecturer = await viewerFor("docente@unipalanca.test");
@@ -62,7 +65,7 @@ beforeAll(async () => {
 describe("document requests", () => {
   it("refuses requests while propinas are overdue", async () => {
     // The demo student's November propina is overdue in the seed.
-    await expect(requestDocument(student, "declaracao_frequencia", "")).rejects.toThrow(/propinas em atraso/);
+    await expect(requestDocument(student, "declaracao_frequencia", "")).rejects.toThrow(/pagamentos em atraso/);
     studentId = await clearArrears(student.userId);
   });
 
@@ -172,13 +175,58 @@ describe("document requests", () => {
     expect(doc!.content.average).toBeGreaterThan(10);
     expect(doc!.content.credits).toBe(grades.reduce((n, g) => n + g.credits, 0));
   });
+
+  it("annuls an issued document with a reason: its code checks as annulled, and the student may ask again", async () => {
+    const db = await getDb();
+    const [cert] = await db
+      .select()
+      .from(schema.academicDocuments)
+      .where(and(eq(schema.academicDocuments.studentId, studentId), eq(schema.academicDocuments.kind, "certificado_notas")));
+    expect(cert.status).toBe("disponivel");
+
+    // Only the Secretaria, within its âmbito, with a reason, and only an issued document.
+    await expect(actOnDocument(lecturer, cert.id, "anular", "disponivel", "Dados errados no certificado")).rejects.toThrow(/permissão/);
+    await expect(actOnDocument(secretaria, cert.id, "anular", "disponivel", "  ")).rejects.toThrow(/Explique/);
+    const [elsewhere] = await db.insert(schema.faculties).values({ tenantId: secretaria.tenantId, code: "FDY", name: "Faculdade de Letras" }).returning();
+    await expect(actOnDocument({ ...secretaria, scopeFacultyId: elsewhere.id }, cert.id, "anular", "disponivel", "Dados errados")).rejects.toThrow(/âmbito/);
+    const refused = await latestRequest("declaracao_frequencia");
+    await expect(actOnDocument(secretaria, refused.id, "anular", "recusado", "Não foi emitido")).rejects.toThrow(/mudou entretanto/);
+
+    await actOnDocument(secretaria, cert.id, "anular", "disponivel", "Emitido antes da publicação da pauta de recurso.");
+    const [annulled] = await db.select().from(schema.academicDocuments).where(eq(schema.academicDocuments.id, cert.id));
+    expect(annulled).toMatchObject({
+      status: "anulado",
+      annulledBy: secretaria.userId,
+      annulmentReason: "Emitido antes da publicação da pauta de recurso.",
+      verificationCode: cert.verificationCode,
+    });
+    await expect(actOnDocument(secretaria, cert.id, "anular", "disponivel", "Outra vez")).rejects.toThrow(/mudou entretanto/);
+
+    // Anyone checking the code is told it was annulled, but not why.
+    const check = await checkVerificationCode(cert.verificationCode!, "192.0.2.78");
+    expect(check.result).toBe("document");
+    if (check.result === "document") {
+      expect(check.document).toMatchObject({ valid: false, annulledAt: annulled.annulledAt });
+      expect(JSON.stringify(check.document)).not.toContain("recurso");
+    }
+
+    // The student is told, still sees the copy marked as annulled, and may ask for a new one.
+    const copy = await getIssuedDocument(student, cert.id);
+    expect(copy?.annulled).toEqual({ at: annulled.annulledAt, reason: "Emitido antes da publicação da pauta de recurso." });
+    const notes = await db.select().from(schema.notifications).where(eq(schema.notifications.userId, student.userId));
+    expect(notes.some((n) => n.title === `${cert.title}: anulado` && n.body?.includes("Pode pedir um novo"))).toBe(true);
+    const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.entityId, cert.id));
+    expect(audit.map((a) => a.action)).toContain("documento.anular");
+    expect((await listDocumentRequests(secretaria, "concluidos")).rows.some((r) => r.id === cert.id)).toBe(true);
+    await requestDocument(student, "certificado_notas", "");
+  });
 });
 
 describe("indicative time", () => {
   it("counts working days only", () => {
     expect(workingDaysBetween("2026-12-04", "2026-12-07")).toBe(1); // Friday → Monday
     expect(workingDaysBetween("2026-12-01", "2026-12-04")).toBe(3);
-    expect(pastDue("declaracao_matricula", new Date("2026-12-01T09:00:00+01:00"), new Date("2026-12-04T09:00:00+01:00"))).toBe(false);
-    expect(pastDue("declaracao_matricula", new Date("2026-12-01T09:00:00+01:00"), new Date("2026-12-07T09:00:00+01:00"))).toBe(true);
+    expect(pastDue(3, new Date("2026-12-01T09:00:00+01:00"), new Date("2026-12-04T09:00:00+01:00"))).toBe(false);
+    expect(pastDue(3, new Date("2026-12-01T09:00:00+01:00"), new Date("2026-12-07T09:00:00+01:00"))).toBe(true);
   });
 });

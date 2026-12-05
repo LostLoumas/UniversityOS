@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { hhmm, type AttendanceSummary } from "@/lib/attendance";
+import { hhmm, type AbsenceAllowance, type AttendanceStanding, type AttendanceSummary } from "@/lib/attendance";
 import { formatDate, WEEKDAYS } from "@/lib/locale";
 import { isoWeekday } from "@/lib/attendance";
 import { EmptyState, Pill } from "@/components/ui";
@@ -78,10 +78,11 @@ export function RosterSummary({
   minPercent,
   warningPercent,
 }: {
-  roster: { studentId: string; studentNumber: string; fullName: string; summary: AttendanceSummary }[];
+  roster: { studentId: string; studentNumber: string; fullName: string; summary: AttendanceSummary; allowance?: AbsenceAllowance | null }[];
   minPercent: number;
   warningPercent: number;
 }) {
+  const counted = roster.some((r) => r.allowance);
   if (!roster.length) return <EmptyState title="Sem estudantes inscritos" />;
   return (
     <div className="overflow-x-auto">
@@ -93,6 +94,7 @@ export function RosterSummary({
             <th className="w-[140px]" aria-label="Assiduidade" />
             <th className="text-right">Assiduidade</th>
             <th>Situação</th>
+            {counted && <th className="text-right">Pode faltar a mais</th>}
           </tr>
         </thead>
         <tbody>
@@ -112,10 +114,38 @@ export function RosterSummary({
               <td>
                 <StandingPill standing={r.summary.standing} lessons={r.summary.total} />
               </td>
+              {counted && (
+                <td className="text-right">
+                  <AllowanceFigure allowance={r.allowance ?? null} standing={r.summary.standing} />
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
       </table>
     </div>
+  );
+}
+
+/**
+ * How many more lessons a student may miss by the end of the semester: a
+ * number, "nenhuma", or that the minimum is out of reach. Below the minimum
+ * now, the number is how many it can miss and still get back to it.
+ */
+export function AllowanceFigure({ allowance, standing = "regular" }: { allowance: AbsenceAllowance | null; standing?: AttendanceStanding }) {
+  if (!allowance) return <span className="text-ink-3">—</span>;
+  if (allowance.left < 0) return <span className="text-[13px] font-semibold text-fail">Já não chega ao mínimo</span>;
+  const recovering = standing === "limite" && <span className="block text-[12px] text-fail">para recuperar o mínimo</span>;
+  if (allowance.left === 0)
+    return (
+      <span className="text-[13px] font-semibold text-warn">
+        Nenhuma aula{recovering}
+      </span>
+    );
+  return (
+    <span className="tabular">
+      {allowance.left} {allowance.left === 1 ? "aula" : "aulas"}
+      {recovering}
+    </span>
   );
 }

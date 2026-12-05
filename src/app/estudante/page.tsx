@@ -188,6 +188,7 @@ export default async function StudentDashboard() {
                           {EXAM_KIND_LABEL[e.kind]} · {formatTime(e.startsAt)}
                           {e.room && ` · ${e.room}`}
                         </p>
+                        {e.clashesWith.length > 0 && <p className="text-[12px] font-semibold text-warn">À mesma hora que {e.clashesWith.join(" e ")}</p>}
                       </div>
                       {days <= 14 && <Pill t="warn">{days <= 0 ? "Hoje" : days === 1 ? "Amanhã" : `${days} dias`}</Pill>}
                     </li>

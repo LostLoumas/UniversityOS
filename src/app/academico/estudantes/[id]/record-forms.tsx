@@ -2,9 +2,13 @@ import { ActionForm } from "@/components/action-form";
 import { FormField } from "@/components/form-field";
 import { ENROLLMENT_LABEL, ordinalYear, PROVINCES, REGIME_LABEL } from "@/lib/locale";
 import { STATUS_ACTION, STATUS_CHANGES, type Regime, type StudentStatus } from "@/lib/registration";
+import { SUGGESTION_LABEL, type Suggestion } from "@/lib/progression";
+import { Pill } from "@/components/ui";
 import {
   changeClassGroupAction,
   changeStatusAction,
+  enrolOwedAction,
+  leaveOwedAction,
   renewEnrolmentAction,
   updatePersonalDataAction,
 } from "@/app/actions/student-records";
@@ -178,6 +182,8 @@ export function RenewForm({
   yearOfStudy,
   groups,
   hasFeePlan,
+  suggestion,
+  suggestedTurmaId,
 }: {
   studentId: string;
   academicYear: string;
@@ -185,6 +191,9 @@ export function RenewForm({
   yearOfStudy: number;
   groups: Group[];
   hasFeePlan: boolean;
+  /** From the disciplinas still owed (see src/lib/progression.ts). */
+  suggestion?: Suggestion;
+  suggestedTurmaId?: string | null;
 }) {
   const years = Array.from({ length: durationYears }, (_, i) => i + 1);
   return (
@@ -195,8 +204,16 @@ export function RenewForm({
       fieldLabels={{ ano: "Ano curricular", turma: "Turma" }}
       className="grid gap-3"
     >
+      {suggestion && (
+        <p className="text-[13px] text-ink-2">
+          <Pill t={suggestion.kind === "transita" ? "pass" : suggestion.kind === "repete" ? "warn" : suggestion.kind === "conclui" ? "rio" : "neutral"}>
+            {SUGGESTION_LABEL[suggestion.kind]}
+          </Pill>{" "}
+          {suggestion.reason}
+        </p>
+      )}
       <FormField label="Ano curricular" hint="O seguinte, se transitou; o mesmo, se repete.">
-        <select name="ano" defaultValue={Math.min(yearOfStudy + 1, durationYears)} className="field">
+        <select name="ano" defaultValue={suggestion?.year ?? Math.min(yearOfStudy + 1, durationYears)} className="field">
           {years.map((y) => (
             <option key={y} value={y}>
               {ordinalYear(y)}
@@ -205,7 +222,7 @@ export function RenewForm({
         </select>
       </FormField>
       <FormField label="Turma" required={false} hint="Da turma do ano escolhido; pode ficar para depois.">
-        <select name="turma" defaultValue="" className="field">
+        <select name="turma" defaultValue={suggestedTurmaId ?? ""} className="field">
           <option value="">Por atribuir</option>
           {years.map((y) => {
             const of = groups.filter((g) => g.yearOfStudy === y);
@@ -229,5 +246,43 @@ export function RenewForm({
         </span>
       </label>
     </ActionForm>
+  );
+}
+
+type OwedChoice = { id: string; discipline: string; code: string; yearOfStudy: number; classCode: string; semester: string };
+
+/** A disciplina still owed from an earlier year, taken this year with another turma. */
+export function EnrolOwedForm({ studentId, choices }: { studentId: string; choices: OwedChoice[] }) {
+  return (
+    <ActionForm
+      action={enrolOwedAction.bind(null, studentId)}
+      submitLabel="Inscrever"
+      pendingLabel="A inscrever…"
+      fieldLabels={{ disciplina: "Disciplina" }}
+      className="grid gap-3"
+    >
+      <FormField label="Disciplina" hint="De anos anteriores, ainda sem aprovação, aberta este ano noutra turma. O estudante é avisado.">
+        <select name="disciplina" required className="field">
+          {choices.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.discipline} ({o.code}) · turma {o.classCode} · {o.semester}
+            </option>
+          ))}
+        </select>
+      </FormField>
+    </ActionForm>
+  );
+}
+
+/** Take the student out of a disciplina taken with another turma. */
+export function LeaveOwedForm({ studentId, offeringId, discipline }: { studentId: string; offeringId: string; discipline: string }) {
+  return (
+    <ActionForm
+      action={leaveOwedAction.bind(null, studentId, offeringId)}
+      submitLabel="Retirar"
+      pendingLabel="A retirar…"
+      variant="danger"
+      confirm={`Retirar o estudante de ${discipline}? As aulas e as provas saem do horário dele.`}
+    />
   );
 }

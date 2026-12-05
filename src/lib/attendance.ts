@@ -176,3 +176,69 @@ export function addDays(date: string, days: number) {
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
+
+/* ───────────── Looking ahead ───────────── */
+
+/**
+ * Timetable lessons still to come: each weekly slot (weekday 1 = Monday … 6 =
+ * Saturday) on every date from `from` to `until`, both included, except those
+ * already given or cancelled (`taken`, as "YYYY-MM-DD HH:MM") and days
+ * without lessons (`closed`, "YYYY-MM-DD").
+ */
+export function lessonsAhead(
+  slots: readonly { weekday: number; startsAt: string }[],
+  from: string,
+  until: string,
+  taken: ReadonlySet<string> = new Set(),
+  closed: ReadonlySet<string> = new Set(),
+) {
+  if (!slots.length || from > until) return 0;
+  let n = 0;
+  for (let d = from; d <= until; d = addDays(d, 1)) {
+    if (closed.has(d)) continue;
+    const day = isoWeekday(d);
+    for (const slot of slots) if (slot.weekday === day && !taken.has(`${d} ${hhmm(slot.startsAt)}`)) n++;
+  }
+  return n;
+}
+
+export type AbsenceAllowance = {
+  /** Lessons the student has been marked in so far. */
+  held: number;
+  /** Timetable lessons still to come. */
+  ahead: number;
+  /** held + ahead: what the rate will be counted over at the end. */
+  planned: number;
+  /** Absences (that count) the minimum allows over the planned lessons. */
+  maxAbsences: number;
+  /** How many more the student may miss and still reach the minimum; negative when it can no longer be reached. */
+  left: number;
+};
+
+/**
+ * How many more lessons a student may miss and still end the semester at the
+ * minimum, if every lesson ahead takes place. Counted in absences that count:
+ * a falta is one, and every `latesPerAbsence` late arrivals make one.
+ */
+export function absenceAllowance(summary: AttendanceSummary, ahead: number, policy: AttendancePolicy): AbsenceAllowance {
+  const planned = summary.total + ahead;
+  // At the minimum exactly is fine: (planned − absences) / planned ≥ min %.
+  const maxAbsences = Math.floor((planned * (100 - policy.minPercent)) / 100);
+  return { held: summary.total, ahead, planned, maxAbsences, left: maxAbsences - summary.effectiveAbsences };
+}
+
+/**
+ * The allowance in words, for the student: "Pode faltar a mais 3 aulas." Below
+ * the minimum now, it is said as what it takes to get back to it. Null
+ * without a timetable to count by.
+ */
+export function allowanceText(a: AbsenceAllowance | null, standing: AttendanceStanding = "regular") {
+  if (!a) return null;
+  if (a.left < 0) return "Mesmo sem faltar mais, já não chega ao mínimo: só faltas justificadas o trazem de volta.";
+  const lessons = (n: number) => (n === 1 ? "1 aula" : `${n} aulas`);
+  if (standing === "limite") {
+    return a.left === 0 ? "Recupera o mínimo se não faltar a mais nenhuma aula." : `Recupera o mínimo se não faltar a mais de ${lessons(a.left)}.`;
+  }
+  if (a.left === 0) return "Não pode faltar a mais nenhuma aula.";
+  return `Pode faltar a mais ${lessons(a.left)}.`;
+}

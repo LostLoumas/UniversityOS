@@ -6,6 +6,7 @@ import type { Viewer } from "@/lib/auth";
 import { DEFAULT_RULES, EPOCH_RANK, isPassing, type GradeResult } from "@/lib/grading";
 import { daysUntil, todayInLuanda } from "@/lib/locale";
 import { rulesFromScheme, sheetScheme } from "./rules";
+import { examClashes, lessonClashes, sitsExam } from "./clashes";
 import { applyFeeRules } from "./fees";
 
 /**
@@ -338,10 +339,15 @@ export async function getPublishedPauta(viewer: Viewer, sheetId: string) {
   };
 }
 
+/**
+ * The student's tests to come (those they sit: a recurso only if admitted to
+ * it), each with the others it overlaps, e.g. one of a disciplina taken with
+ * another turma.
+ */
 export async function getUpcomingExams(viewer: Viewer, limit = 5) {
   const { studentId } = await getStudentProfile(viewer);
   const db = await getDb();
-  return db
+  const rows = await db
     .select({
       id: s.examSessions.id,
       kind: s.examSessions.kind,
@@ -350,28 +356,33 @@ export async function getUpcomingExams(viewer: Viewer, limit = 5) {
       epoch: s.examSessions.epoch,
       durationMinutes: s.examSessions.durationMinutes,
       discipline: s.disciplines.name,
+      classCode: s.classGroups.code,
     })
     .from(s.examSessions)
     .innerJoin(s.offeringEnrollments, eq(s.offeringEnrollments.offeringId, s.examSessions.offeringId))
     .innerJoin(s.offerings, eq(s.offerings.id, s.examSessions.offeringId))
     .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+    .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
     .leftJoin(s.rooms, eq(s.rooms.id, s.examSessions.roomId))
     .where(
       and(
         eq(s.examSessions.tenantId, viewer.tenantId),
         eq(s.offeringEnrollments.studentId, studentId),
         gte(s.examSessions.startsAt, new Date()),
+        sitsExam(s.examSessions, studentId),
       ),
     )
-    .orderBy(asc(s.examSessions.startsAt))
-    .limit(limit);
+    .orderBy(asc(s.examSessions.startsAt));
+  // Clashes over all of them, so the last one shown still knows of the next.
+  const clashes = examClashes(rows);
+  return rows.slice(0, limit).map((e) => ({ ...e, clashesWith: (clashes.get(e.id) ?? []).map((x) => x.discipline) }));
 }
 
 export async function getTimetable(viewer: Viewer) {
   const profile = await getStudentProfile(viewer);
   if (!profile.period) return [];
   const db = await getDb();
-  return db
+  const rows = await db
     .select({
       id: s.scheduleEntries.id,
       weekday: s.scheduleEntries.weekday,
@@ -379,7 +390,10 @@ export async function getTimetable(viewer: Viewer) {
       endsAt: s.scheduleEntries.endsAt,
       room: s.rooms.name,
       kind: s.scheduleEntries.kind,
+      offeringId: s.scheduleEntries.offeringId,
       discipline: s.disciplines.name,
+      classCode: s.classGroups.code,
+      classGroupId: s.offerings.classGroupId,
       lecturer: s.users.fullName,
     })
     .from(s.scheduleEntries)
@@ -387,6 +401,7 @@ export async function getTimetable(viewer: Viewer) {
     .leftJoin(s.rooms, eq(s.rooms.id, s.scheduleEntries.roomId))
     .innerJoin(s.offerings, eq(s.offerings.id, s.scheduleEntries.offeringId))
     .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+    .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
     .leftJoin(s.lecturers, eq(s.lecturers.id, s.offerings.lecturerId))
     .leftJoin(s.users, eq(s.users.id, s.lecturers.userId))
     .where(
@@ -397,6 +412,13 @@ export async function getTimetable(viewer: Viewer) {
       ),
     )
     .orderBy(asc(s.scheduleEntries.weekday), asc(s.scheduleEntries.startsAt));
+  // Lessons of a disciplina taken with another turma may fall on the student's own.
+  const clashes = lessonClashes(rows.map((r) => ({ ...r, startsAt: r.startsAt.slice(0, 5), endsAt: r.endsAt.slice(0, 5) })));
+  return rows.map((r) => ({
+    ...r,
+    otherTurma: r.classGroupId !== profile.classGroupId ? r.classCode : null,
+    clashesWith: (clashes.get(r.id) ?? []).map((x) => x.discipline),
+  }));
 }
 
 /* ───────────── Finance ───────────── */
@@ -445,7 +467,12 @@ export async function getFinance(viewer: Viewer) {
 
   // Where to pay: the Tesouraria is at the university's address.
   const [institution] = await db
-    .select({ phone: s.institutions.phone, address: s.institutions.address, municipality: s.institutions.municipality })
+    .select({
+      phone: s.institutions.phone,
+      address: s.institutions.address,
+      municipality: s.institutions.municipality,
+      settings: s.institutions.settings,
+    })
     .from(s.institutions)
     .where(eq(s.institutions.id, viewer.tenantId));
 

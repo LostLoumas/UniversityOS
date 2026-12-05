@@ -123,7 +123,7 @@ describe("who may do what", () => {
     await rejects(cancelInvoice(cashier, inv.id, "Cobrança duplicada"), /permissão/);
     const p = await recordPayment(cashier, { invoiceId: inv.id, amountCents: 1_000_00, method: "numerario" }, NOW);
     await rejects(reversePayment(cashier, p.paymentId, "Valor errado"), /permissão/);
-    await reversePayment(head, p.paymentId, "Valor errado");
+    await reversePayment(head, p.paymentId, "Valor errado", NOW);
   });
 
   it("hides students outside a scoped cashier's faculty, and refuses to touch their charges", async () => {
@@ -225,7 +225,7 @@ describe("reversing payments", () => {
     expect(p.invoiceStatus).toBe("paga");
 
     await rejects(reversePayment(head, p.paymentId, "erro"), /motivo/);
-    await reversePayment(head, p.paymentId, "Registado no estudante errado");
+    await reversePayment(head, p.paymentId, "Registado no estudante errado", NOW);
     expect((await invoice(inv.id)).status).not.toBe("paga");
     const [kept] = await db.select().from(schema.payments).where(eq(schema.payments.id, p.paymentId));
     expect(kept).toMatchObject({ status: "anulada", reversedBy: head.userId, reversalReason: "Registado no estudante errado" });

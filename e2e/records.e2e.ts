@@ -82,7 +82,7 @@ test("the Secretaria finds a student to renew, and corrects a student's data", a
   await expect(student.getByText("Os seus dados foram corrigidos").first()).toBeVisible();
 });
 
-test("a regulation of its own for one disciplina, then a recurso for those who failed", async ({ browser }) => {
+test("a regulation of its own for one disciplina, then a recurso from opening to the student's result", async ({ browser }) => {
   const secretaria = await sessionAs(browser, "Área Académica");
   await secretaria.goto("/academico/regulamento");
   await secretaria.getByLabel("Nome").fill("Disciplinas práticas");
@@ -109,6 +109,7 @@ test("a regulation of its own for one disciplina, then a recurso for those who f
   secretaria.once("dialog", (d) => d.accept());
   await secretaria.getByRole("button", { name: "Abrir pauta de recurso" }).click();
   await expect(secretaria).not.toHaveURL(new RegExp(sheetId!));
+  const recursoUrl = secretaria.url();
   await expect(secretaria.getByText(/Época de recurso/).first()).toBeVisible();
   await expect(secretaria.getByText(/nota do exame da época de recurso/)).toBeVisible();
 
@@ -117,4 +118,34 @@ test("a regulation of its own for one disciplina, then a recurso for those who f
 
   await student.goto("/estudante/notificacoes");
   await expect(student.getByText(/Admitido\(a\) à época de recurso: Estatística/).first()).toBeVisible();
+
+  // Estatística's docente is Isabel Cassoma: she enters only the exam.
+  const docente = await anonymous(browser);
+  await signIn(docente, "isabel.cassoma@unipalanca.test", demo("Docente").password);
+  await docente.goto(recursoUrl.replace("/academico/", "/docente/"));
+  await expect(docente.getByText(/só os estudantes admitidos/)).toBeVisible();
+  const continuous = docente.locator('input[aria-label^="Avaliação de "]').filter({ visible: true });
+  const exams = docente.locator('input[aria-label^="Exame de "]').filter({ visible: true });
+  const admitted = await exams.count();
+  expect(admitted).toBeGreaterThan(0);
+  await expect(continuous).toHaveCount(admitted);
+  for (let i = 0; i < admitted; i++) await expect(continuous.nth(i)).toBeDisabled();
+  for (let i = 0; i < admitted; i++) await exams.nth(i).fill("9");
+  await docente.getByLabel(/^Exame de Edvânia/).filter({ visible: true }).fill("14");
+  await docente.getByRole("button", { name: "Guardar notas" }).click();
+  await expect(docente.getByText("Todas as notas lançadas.")).toBeVisible();
+  await docente.getByRole("button", { name: "Submeter pauta" }).click();
+  await docente.getByRole("button", { name: "Confirmar" }).click();
+  await expect(docente.getByText(/Esta pauta já foi submetida/)).toBeVisible();
+
+  // Validated and published, the recurso is the result in force: the exam alone, 14.
+  await secretaria.goto(recursoUrl);
+  await secretaria.getByRole("button", { name: "Validar pauta" }).click();
+  await secretaria.getByRole("button", { name: "Publicar pauta" }).click();
+  await expect(secretaria.getByRole("button", { name: "Publicar pauta" })).toBeHidden();
+  await student.goto("/estudante/notas?vista=historico");
+  const row = student.locator("tr", { hasText: "Estatística" });
+  await expect(row).toContainText("Época de recurso");
+  await expect(row).toContainText("14");
+  await expect(row).toContainText("Aprovado");
 });

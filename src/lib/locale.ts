@@ -70,6 +70,14 @@ export function formatLongDate(value: Date | string) {
   return longDateFmt.format(toDate(value));
 }
 
+const MONTH_NAMES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+
+/** "2026-10" → "Outubro 2026" */
+export function formatMonth(ym: string) {
+  const [y, m] = ym.split("-").map(Number);
+  return `${MONTH_NAMES[m - 1]} ${y}`;
+}
+
 /** → { day: "15", month: "out" } for calendar chips */
 export function dateParts(value: Date | string) {
   const d = toDate(value);
@@ -204,6 +212,15 @@ export const SHEET_STATUS_LABEL = {
   validada: "Validada",
   publicada: "Publicada",
   devolvida: "Devolvida",
+} as const;
+
+/** Kinds of charge, in the plural, as report rows. */
+export const INVOICE_KIND_LABEL = {
+  propina: "Propinas",
+  matricula: "Matrículas",
+  inscricao: "Confirmações de matrícula",
+  emolumento: "Emolumentos",
+  multa: "Multas por atraso",
 } as const;
 
 export const PAYMENT_METHOD_LABEL = {

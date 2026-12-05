@@ -1,6 +1,9 @@
 import { Printer } from "lucide-react";
 import { requireRole } from "@/lib/auth";
 import { getTeachingTimetable, liveSemesters } from "@/lib/dal/timetable";
+import { getMyLessonCalendar } from "@/lib/dal/calendar";
+import { BreakList, CancelLessonForm, CancelledLessons } from "@/components/lesson-calendar";
+import { cancelledNote, nextLessonGap } from "@/lib/calendar";
 import { addMyUnavailabilityAction, removeUnavailabilityAction } from "@/app/actions/timetable";
 import { ActionForm } from "@/components/action-form";
 import { PrintButton } from "@/components/print-button";
@@ -15,13 +18,24 @@ export const metadata = { title: "Horário · Docente" };
 const DONE: Record<string, string> = {
   "indisponibilidade-marcada": "Registado. A Secretaria não poderá marcar-lhe provas nem vigilâncias nesse período, nem aulas semanais se for todas as semanas.",
   "indisponibilidade-removida": "Retirado. Volta a poder ter aulas nesse período.",
+  "aula-cancelada": "Aula cancelada. Se ainda estava para vir, os estudantes foram avisados.",
+  "aula-reposta": "A aula volta a realizar-se. Os estudantes foram avisados.",
 };
 
 export default async function LecturerTimetablePage({ searchParams }: PageProps<"/docente/horario">) {
   const viewer = await requireRole("lecturer");
   const params = await searchParams;
-  const [{ institution, semester, slots, exams, periods }, semesters] = await Promise.all([getTeachingTimetable(viewer), liveSemesters(viewer)]);
-  const feito = typeof params.feito === "string" ? DONE[params.feito] : undefined;
+  const [{ institution, semester, slots, exams, periods }, semesters, calendar] = await Promise.all([
+    getTeachingTimetable(viewer),
+    liveSemesters(viewer),
+    getMyLessonCalendar(viewer),
+  ]);
+  const canceladas = typeof params.canceladas === "string" ? Number.parseInt(params.canceladas, 10) : NaN;
+  const feito =
+    typeof params.feito === "string" && DONE[params.feito]
+      ? `${DONE[params.feito]}${Number.isNaN(canceladas) ? "" : ` ${cancelledNote(canceladas)}`}`
+      : undefined;
+  const facultyOf = new Map(calendar.slots.map((x) => [x.id, x.facultyId]));
   const today = weekdayInLuanda();
   const days = [1, 2, 3, 4, 5, 6].filter((d) => d <= 5 || slots.some((x) => x.weekday === d) || periods.some((p) => p.weekday === d && !p.onDate));
 
@@ -80,6 +94,7 @@ export default async function LecturerTimetablePage({ searchParams }: PageProps<
                                 Turma {x.classCode} · {LESSON_KIND_LABEL[x.kind]}
                                 {x.room && ` · ${x.room}`}
                               </p>
+                              <NextGap gap={nextLessonGap(x, calendar.today, calendar.cancelled, calendar.breaks, facultyOf.get(x.id))} />
                             </div>
                           </li>
                         ))}
@@ -140,6 +155,26 @@ export default async function LecturerTimetablePage({ searchParams }: PageProps<
                 </ul>
               )}
             </Card>
+
+            <Card>
+              <CardHeader
+                title="Aulas canceladas"
+                subtitle="Uma aula que não dá num dia: os estudantes são avisados com o motivo. Também para uma aula das últimas duas semanas que não houve."
+              />
+              {calendar.cancelled.length > 0 && <CancelledLessons items={calendar.cancelled} back="/docente/horario" today={calendar.today} />}
+              {calendar.slots.length > 0 && (
+                <div className="border-t border-line pt-4">
+                  <CancelLessonForm slots={calendar.slots} back="/docente/horario" formKey={calendar.cancelled.length} today={calendar.today} />
+                </div>
+              )}
+            </Card>
+
+            {calendar.breaks.length > 0 && (
+              <Card>
+                <CardHeader title="Dias sem aulas" subtitle="Feriados e pausas dos próximos dois meses, marcados pela Secretaria." />
+                <BreakList items={calendar.breaks} />
+              </Card>
+            )}
 
             <Card>
               <CardHeader
@@ -211,5 +246,15 @@ export default async function LecturerTimetablePage({ searchParams }: PageProps<
         examsTitle="Provas e vigilâncias"
       />
     </>
+  );
+}
+
+/** "Sem aula a 08/12/2026: motivo", under a lesson whose next date has none. */
+function NextGap({ gap }: { gap: ReturnType<typeof nextLessonGap> }) {
+  if (!gap) return null;
+  return (
+    <p className="mt-1 text-[12px] font-medium text-warn">
+      {gap.cancelled ? "Cancelada" : "Sem aula"} a {formatDate(gap.date)}: {gap.why}
+    </p>
   );
 }

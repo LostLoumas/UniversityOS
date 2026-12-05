@@ -149,15 +149,28 @@ function Found({ receipt: r, code }: { receipt: VerifiedReceipt; code: string })
 function FoundDocument({ document: d, code }: { document: VerifiedDocument; code: string }) {
   return (
     <section className="card rise overflow-hidden">
-      <div className={`flex items-start gap-3 px-5 py-5 sm:px-6 ${TONE.pass}`}>
-        <ShieldCheck className="mt-0.5 size-6 shrink-0" />
-        <div>
-          <h1 className="font-display text-[26px] leading-tight font-medium">Documento autêntico</h1>
-          <p className="mt-1.5 text-[14px] leading-relaxed text-ink-2">
-            Emitido pela Secretaria Académica. Compare cada linha com o papel: se alguma for diferente, o documento foi alterado.
-          </p>
+      {d.valid ? (
+        <div className={`flex items-start gap-3 px-5 py-5 sm:px-6 ${TONE.pass}`}>
+          <ShieldCheck className="mt-0.5 size-6 shrink-0" />
+          <div>
+            <h1 className="font-display text-[26px] leading-tight font-medium">Documento autêntico</h1>
+            <p className="mt-1.5 text-[14px] leading-relaxed text-ink-2">
+              Emitido pela Secretaria Académica e não anulado. Compare cada linha com o papel: se alguma for diferente, o documento foi alterado.
+            </p>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className={`flex items-start gap-3 px-5 py-5 sm:px-6 ${TONE.fail}`}>
+          <ShieldX className="mt-0.5 size-6 shrink-0" />
+          <div>
+            <h1 className="font-display text-[26px] leading-tight font-medium">Documento anulado</h1>
+            <p className="mt-1.5 text-[14px] leading-relaxed text-ink-2">
+              A Secretaria Académica anulou este documento{d.annulledAt ? ` em ${formatDate(d.annulledAt)}` : ""}. Não deve ser aceite: peça
+              ao titular um documento novo.
+            </p>
+          </div>
+        </div>
+      )}
       <dl className="grid grid-cols-1 gap-x-6 gap-y-4 px-5 py-6 text-[14px] sm:grid-cols-2 sm:px-6">
         <Fact label="Emitido por" value={d.institution} note={d.nif ? `NIF ${d.nif}` : undefined} />
         <Fact label="Documento" value={d.title} />

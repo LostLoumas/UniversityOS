@@ -4,6 +4,9 @@ import { requireRole } from "@/lib/auth";
 import { getFinance } from "@/lib/dal/student";
 import { Card, CardHeader, EmptyState, PageHeader, Pill, Segmented, Stat } from "@/components/ui";
 import { formatDate, formatKz, formatPhone, PAYMENT_METHOD_LABEL } from "@/lib/locale";
+import { bankAccounts, formatIban } from "@/lib/bank";
+import { CopyButton } from "@/components/copy-button";
+import type { InstitutionSettings } from "@/db/schema";
 
 export const metadata = { title: "Propinas" };
 
@@ -128,18 +131,23 @@ export default async function PropinasPage({ searchParams }: PageProps<"/estudan
   );
 }
 
-/** What is true today: the Tesouraria records every payment by hand. */
+/**
+ * How to pay: at the Tesouraria, or into one of the university's accounts
+ * (when the administrator has given them) and then bring the proof, since the
+ * Tesouraria records every payment by hand.
+ */
 function HowToPay({
   example,
   institution,
 }: {
   example: string;
-  institution: { phone: string | null; address: string | null; municipality: string | null } | undefined;
+  institution: { phone: string | null; address: string | null; municipality: string | null; settings: InstitutionSettings } | undefined;
 }) {
   const { address, municipality } = institution ?? {};
   const where = municipality && !address?.includes(municipality) ? [address, municipality].filter(Boolean).join(", ") : (address ?? "");
+  const accounts = bankAccounts(institution?.settings);
   return (
-    <Card className="mt-4">
+    <Card className="mt-4" id="como-pagar">
       <CardHeader title="Como pagar" subtitle="Todos os pagamentos passam pela Tesouraria da universidade." />
       <dl className="grid gap-x-6 gap-y-4 px-5 pb-5 text-[14px] md:grid-cols-2">
         <div>
@@ -149,17 +157,35 @@ function HowToPay({
         <div>
           <dt className="font-semibold">Por transferência, depósito ou Multicaixa Express</dt>
           <dd className="mt-0.5 text-ink-2">
-            Para a conta da universidade (peça os dados na Tesouraria). Depois entregue o comprovativo na Tesouraria.
+            {accounts.length === 0
+              ? "Para a conta da universidade (peça os dados na Tesouraria). Depois entregue o comprovativo na Tesouraria."
+              : `Para ${accounts.length === 1 ? "a conta" : "uma das contas"} da universidade, abaixo. Depois entregue o comprovativo na Tesouraria.`}
           </dd>
         </div>
         <div className="md:col-span-2">
           <dt className="font-semibold">Indique sempre a referência</dt>
           <dd className="mt-0.5 text-ink-2">
-            A de cada prestação está na lista acima, por exemplo <span className="font-mono text-ink">{example}</span>. Assim o pagamento
-            é lançado na prestação certa.
+            A de cada prestação está na lista acima, por exemplo <span className="font-mono text-ink">{example}</span>
+            {accounts.length > 0 ? ": escreva-a no descritivo da transferência ou no talão de depósito" : ""}. Assim o pagamento é lançado na
+            prestação certa.
           </dd>
         </div>
       </dl>
+      {accounts.length > 0 && (
+        <ul className="divide-y divide-line border-t border-line" aria-label="Contas da universidade">
+          {accounts.map((a) => (
+            <li key={a.iban} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-[13px] text-ink-3">
+                  {a.bank} · {a.holder}
+                </p>
+                <p className="font-mono text-[15px] tracking-wide text-ink tabular">{formatIban(a.iban)}</p>
+              </div>
+              <CopyButton value={a.iban} label="IBAN" />
+            </li>
+          ))}
+        </ul>
+      )}
       <p className="border-t border-line px-5 py-4 text-[13px] text-ink-3">
         O pagamento aparece em <i>Pagamentos</i>, com o recibo, quando a Tesouraria o registar.
         {where && <> Tesouraria: {where}.</>}

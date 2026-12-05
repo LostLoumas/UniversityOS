@@ -13,6 +13,7 @@ const TONE: Record<DocumentStatus, Tone> = {
   disponivel: "pass",
   levantado: "neutral",
   recusado: "fail",
+  anulado: "fail",
 };
 
 const QUEUES: { key: DocumentQueue; label: string }[] = [
@@ -61,7 +62,7 @@ export default async function DocumentRequestsPage({ searchParams }: PageProps<"
               </thead>
               <tbody>
                 {rows.map((r) => {
-                  const late = queue === "abertos" && pastDue(r.kind, r.requestedAt);
+                  const late = queue === "abertos" && pastDue(r.days, r.requestedAt);
                   return (
                     <tr key={r.id}>
                       <td className="text-[13px] whitespace-nowrap">
@@ -81,7 +82,11 @@ export default async function DocumentRequestsPage({ searchParams }: PageProps<"
                         {r.purpose && <span className="block text-[12px] text-ink-3">{r.purpose}</span>}
                       </td>
                       <td>
-                        <Pill t={TONE[r.status]}>{DOCUMENT_STATUS_LABEL[r.status]}</Pill>
+                        <span className="flex flex-wrap gap-1.5">
+                          <Pill t={TONE[r.status]}>{DOCUMENT_STATUS_LABEL[r.status]}</Pill>
+                          {r.fee === "por_pagar" && (r.status === "solicitado" || r.status === "em_processamento") && <Pill t="warn">Por pagar</Pill>}
+                          {r.fee === "pago" && (r.status === "solicitado" || r.status === "em_processamento") && <Pill t="pass">Pago</Pill>}
+                        </span>
                       </td>
                     </tr>
                   );

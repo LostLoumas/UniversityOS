@@ -4,6 +4,8 @@ import { ArrowLeft } from "lucide-react";
 import { requireRole } from "@/lib/auth";
 import { getOfferingAttendance } from "@/lib/dal/attendance";
 import { createLessonAction } from "@/app/actions/attendance";
+import { cancelLessonAction } from "@/app/actions/calendar";
+import { CANCEL_LABELS } from "@/components/lesson-calendar";
 import { ActionForm } from "@/components/action-form";
 import { FormField } from "@/components/form-field";
 import { Card, CardHeader, PageHeader } from "@/components/ui";
@@ -13,9 +15,10 @@ import { hhmm } from "@/lib/attendance";
 
 export const metadata = { title: "Presenças da turma · Docente" };
 
-export default async function LecturerOfferingPage({ params }: PageProps<"/docente/presencas/[offeringId]">) {
+export default async function LecturerOfferingPage({ params, searchParams }: PageProps<"/docente/presencas/[offeringId]">) {
   const viewer = await requireRole("lecturer");
   const { offeringId } = await params;
+  const feito = (await searchParams).feito === "aula-cancelada";
   const data = await getOfferingAttendance(viewer, offeringId);
   if (!data || data.access !== "docente") notFound();
   const { offering: o, policy, sessions, roster, slots, missing, today } = data;
@@ -44,9 +47,18 @@ export default async function LecturerOfferingPage({ params }: PageProps<"/docen
         }
       />
 
+      {feito && (
+        <p role="status" className="rise mb-4 rounded-[14px] border border-pass/20 bg-pass-soft px-4 py-3 text-[14px] font-medium text-pass">
+          Registado que essa aula não houve. Deixa de ser pedida e não conta como aula dada.
+        </p>
+      )}
+
       {missing.length > 0 && (
         <Card className="mb-4">
-          <CardHeader title="Aulas do horário sem presenças" subtitle="Das últimas duas semanas. Abra a folha da aula para marcar quem esteve." />
+          <CardHeader
+            title="Aulas do horário sem presenças"
+            subtitle="Das últimas duas semanas. Abra a folha da aula para marcar quem esteve; se não houve aula, diga porquê."
+          />
           <ul className="divide-y divide-line border-t border-line">
             {missing.map((m) => (
               <li key={`${m.date} ${m.startsAt}`} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
@@ -64,6 +76,25 @@ export default async function LecturerOfferingPage({ params }: PageProps<"/docen
                   <input type="hidden" name="endsAt" value={m.endsAt} />
                   <input type="hidden" name="kind" value={m.kind} />
                 </ActionForm>
+                <details className="group w-full">
+                  <summary className="cursor-pointer list-none text-[13px] font-semibold text-ink-2 hover:text-ink [&::-webkit-details-marker]:hidden">
+                    Não houve aula?
+                  </summary>
+                  <ActionForm
+                    action={cancelLessonAction.bind(null, `/docente/presencas/${o.offeringId}`)}
+                    submitLabel="Registar que não houve aula"
+                    pendingLabel="A registar…"
+                    variant="quiet"
+                    fieldLabels={CANCEL_LABELS}
+                    className="mt-2 flex flex-wrap items-end gap-3"
+                  >
+                    <input type="hidden" name="slotId" value={m.slotId} />
+                    <input type="hidden" name="date" value={m.date} />
+                    <FormField label="Motivo" className="min-w-[240px] flex-1">
+                      <input name="reason" required minLength={5} maxLength={200} placeholder="Ex.: falta de energia no edifício" className="field" />
+                    </FormField>
+                  </ActionForm>
+                </details>
               </li>
             ))}
           </ul>
@@ -110,7 +141,14 @@ export default async function LecturerOfferingPage({ params }: PageProps<"/docen
       </Card>
 
       <Card>
-        <CardHeader title="Estudantes" subtitle={`Contam só as aulas submetidas. ${policy.latesPerAbsence > 0 ? `${policy.latesPerAbsence} atrasos contam como uma falta. ` : ""}Faltas justificadas não contam.`} />
+        <CardHeader
+          title="Estudantes"
+          subtitle={`Contam só as aulas submetidas. ${policy.latesPerAbsence > 0 ? `${policy.latesPerAbsence} atrasos contam como uma falta. ` : ""}Faltas justificadas não contam.${
+            data.ahead
+              ? ` Faltam ${data.ahead.ahead === 1 ? "1 aula" : `${data.ahead.ahead} aulas`} pelo horário até ${formatDate(data.ahead.until)}: "Pode faltar a mais" conta com elas.`
+              : ""
+          }`}
+        />
         <RosterSummary roster={roster} minPercent={policy.minPercent} warningPercent={policy.warningPercent} />
       </Card>
     </>

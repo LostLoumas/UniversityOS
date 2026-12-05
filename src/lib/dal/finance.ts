@@ -5,6 +5,7 @@ import { getDb, schema as s, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { recordAudit } from "@/lib/audit";
 import { needsReference } from "@/lib/finance";
+import { bankAccounts } from "@/lib/bank";
 import { formatKz, todayInLuanda } from "@/lib/locale";
 import { can, canAny, type Permission } from "@/lib/permissions";
 import { addDays } from "./fees";
@@ -446,12 +447,15 @@ export async function getStudentAccount(viewer: Viewer, studentId: string, now =
     return { ...invoice, cancelledByName, paidCents, outstanding, overdue: outstanding > 0 && invoice.dueDate < today };
   });
   const open = invoices.filter((i) => i.outstanding > 0);
+  const [institution] = await db.select({ settings: s.institutions.settings }).from(s.institutions).where(eq(s.institutions.id, viewer.tenantId));
 
   return {
     student,
     invoices,
     open,
     payments,
+    /** Where transfers and deposits should have gone, to check against the proof. */
+    bankAccounts: bankAccounts(institution?.settings),
     outstandingTotal: open.reduce((sum, i) => sum + i.outstanding, 0),
     overdueTotal: open.filter((i) => i.overdue).reduce((sum, i) => sum + i.outstanding, 0),
     paidTotal: payments.filter((p) => p.payment.status === "valida").reduce((sum, p) => sum + p.payment.amountCents, 0),

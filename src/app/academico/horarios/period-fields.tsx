@@ -62,6 +62,15 @@ export function PeriodFields({
       <FormField label="Motivo" required={false} className={noteClassName}>
         <input name="note" maxLength={120} placeholder={oneDay ? "Ex.: júri de mestrado" : "Ex.: aulas noutra instituição"} className="field" />
       </FormField>
+      {oneDay && (
+        <label className={`flex items-start gap-2.5 text-[14px] ${noteClassName ?? ""}`}>
+          <input type="checkbox" name="cancelLessons" defaultChecked className="mt-1 size-4 accent-rio" />
+          <span>
+            Cancelar as aulas desse período e avisar os estudantes
+            <span className="block text-[12px] text-ink-3">O motivo acima segue no aviso. Aulas já com presenças ficam como estão.</span>
+          </span>
+        </label>
+      )}
     </>
   );
 }

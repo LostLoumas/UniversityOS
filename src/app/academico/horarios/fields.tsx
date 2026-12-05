@@ -15,7 +15,7 @@ export const EXAM_LABELS = {
   invigilators: "Vigilantes",
 };
 export const ROOM_LABELS = { name: "Nome", capacity: "Lugares", kind: "Tipo", building: "Edifício", facultyId: "Faculdade", equipment: "Equipamento" };
-export const PERIOD_LABELS = { lecturerId: "Docente", weekday: "Dia", onDate: "Data", startsAt: "Das", endsAt: "Às", note: "Motivo", semesterId: "Quando" };
+export const PERIOD_LABELS = { lecturerId: "Docente", weekday: "Dia", onDate: "Data", startsAt: "Das", endsAt: "Às", note: "Motivo", semesterId: "Quando", cancelLessons: "Aulas desse dia" };
 
 type Offering = { id: string; discipline: string; code: string; enrolled?: number };
 export type RoomChoice = { id: string; name: string; capacity: number | null; active: boolean; building?: string | null };
@@ -26,10 +26,11 @@ const TABS = [
   { key: "turmas", href: "/academico/horarios", label: "Turmas" },
   { key: "salas", href: "/academico/horarios/salas", label: "Salas" },
   { key: "docentes", href: "/academico/horarios/docentes", label: "Docentes" },
+  { key: "calendario", href: "/academico/horarios/calendario", label: "Calendário" },
 ];
 
-/** Turmas, rooms and docentes' availability: the three parts of the timetable area. */
-export function TimetableTabs({ current }: { current: "turmas" | "salas" | "docentes" }) {
+/** Turmas, rooms, docentes' availability and the lesson calendar: the parts of the timetable area. */
+export function TimetableTabs({ current }: { current: "turmas" | "salas" | "docentes" | "calendario" }) {
   return <Segmented active={current} items={TABS} />;
 }
 

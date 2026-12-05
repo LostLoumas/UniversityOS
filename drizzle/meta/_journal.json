@@ -148,6 +148,41 @@
       "when": 1796389850858,
       "tag": "0020_resit_rule",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796421662942,
+      "tag": "0021_document_annulment",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796470593997,
+      "tag": "0022_exam_admissions",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796472401065,
+      "tag": "0023_document_fees",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796485559458,
+      "tag": "0024_lesson_calendar",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796488335838,
+      "tag": "0025_document_types",
+      "breakpoints": true
     }
   ]
 }

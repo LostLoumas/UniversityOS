@@ -2,12 +2,12 @@ import Link from "next/link";
 import { Download, FileCheck, Printer } from "lucide-react";
 import { requireRole } from "@/lib/auth";
 import { getFinance } from "@/lib/dal/student";
-import { getMyDocuments } from "@/lib/dal/documents";
+import { getMyDocuments, getRequestableDocuments } from "@/lib/dal/documents";
 import { requestDocumentAction } from "@/app/actions/documents";
 import { ActionForm } from "@/components/action-form";
 import { Card, CardHeader, EmptyState, PageHeader, Pill, type Tone } from "@/components/ui";
-import { DOCUMENT_KINDS, DOCUMENT_STATUS_LABEL, OPEN_STATUSES, REQUESTABLE_KINDS, type DocumentStatus } from "@/lib/documents";
-import { formatDate } from "@/lib/locale";
+import { DOCUMENT_STATUS_LABEL, OPEN_STATUSES, type DocumentStatus } from "@/lib/documents";
+import { formatDate, formatKz } from "@/lib/locale";
 
 export const metadata = { title: "Documentos" };
 
@@ -17,14 +17,15 @@ const TONE: Record<DocumentStatus, Tone> = {
   disponivel: "pass",
   levantado: "neutral",
   recusado: "fail",
+  anulado: "fail",
 };
 
 export default async function DocumentosPage({ searchParams }: PageProps<"/estudante/documentos">) {
   const viewer = await requireRole("student");
-  const [{ pedido }, docs, finance] = await Promise.all([searchParams, getMyDocuments(viewer), getFinance(viewer)]);
+  const [{ pedido }, docs, finance, kinds] = await Promise.all([searchParams, getMyDocuments(viewer), getFinance(viewer), getRequestableDocuments(viewer)]);
   const blocked = finance.overdueTotal > 0;
   const open = new Set(docs.filter((d) => OPEN_STATUSES.includes(d.status)).map((d) => d.kind));
-  const available = REQUESTABLE_KINDS.filter((k) => !open.has(k));
+  const available = kinds.filter((k) => !open.has(k.code));
 
   return (
     <>
@@ -36,6 +37,11 @@ export default async function DocumentosPage({ searchParams }: PageProps<"/estud
       {pedido === "1" && (
         <p role="status" className="rise mb-4 rounded-[14px] border border-pass/20 bg-pass-soft px-4 py-3 text-[14px] font-medium text-pass">
           Pedido enviado. A Secretaria avisa-o quando estiver pronto.
+        </p>
+      )}
+      {pedido === "pagar" && (
+        <p role="status" className="rise mb-4 rounded-[14px] border border-pass/20 bg-pass-soft px-4 py-3 text-[14px] font-medium text-pass">
+          Pedido enviado. Pague o emolumento na Tesouraria, com a referência indicada no pedido: a Secretaria emite o documento depois do pagamento.
         </p>
       )}
 
@@ -72,16 +78,36 @@ export default async function DocumentosPage({ searchParams }: PageProps<"/estud
                           {d.issuedAt && ` · pronto a ${formatDate(d.issuedAt)}`}
                           {d.collectedAt && ` · levantado a ${formatDate(d.collectedAt)}`}
                           {d.rejectedAt && ` · recusado a ${formatDate(d.rejectedAt)}`}
+                          {d.annulledAt && ` · anulado a ${formatDate(d.annulledAt)}`}
                           {d.purpose && ` · ${d.purpose}`}
                         </p>
                       </div>
                       <Pill t={TONE[d.status]}>{DOCUMENT_STATUS_LABEL[d.status]}</Pill>
                     </div>
-                    {OPEN_STATUSES.includes(d.status) && (
-                      <p className="mt-1 text-[12px] text-ink-3">Prazo indicativo: {DOCUMENT_KINDS[d.kind].days} dias úteis.</p>
+                    {OPEN_STATUSES.includes(d.status) && d.fee === "por_pagar" ? (
+                      <div className="mt-2 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">
+                        <p>
+                          <b>Emolumento por pagar: {formatKz(d.feeCents! - d.feePaidCents)}</b> até {formatDate(d.feeDueDate!)}, referência{" "}
+                          <span className="font-mono">{d.feeReference}</span>. A Secretaria emite o documento depois do pagamento.
+                        </p>
+                        <Link href="/estudante/propinas#como-pagar" className="mt-1 inline-block font-semibold underline underline-offset-2">
+                          Como pagar
+                        </Link>
+                      </div>
+                    ) : (
+                      OPEN_STATUSES.includes(d.status) && (
+                        <p className="mt-1 text-[12px] text-ink-3">Prazo indicativo: {d.days} dias úteis.</p>
+                      )
                     )}
+                    {d.fee === "pago" && <p className="mt-1 text-[12px] text-ink-3">Emolumento de {formatKz(d.feeCents!)} pago.</p>}
+                    {d.replaces && <p className="mt-1 text-[12px] text-ink-3">Sem custo: substitui o documento anulado.</p>}
                     {d.status === "recusado" && d.rejectionReason && (
                       <p className="mt-2 rounded-lg bg-fail-soft px-3 py-2 text-[13px] text-fail">{d.rejectionReason}</p>
+                    )}
+                    {d.status === "anulado" && (
+                      <p className="mt-2 rounded-lg bg-fail-soft px-3 py-2 text-[13px] text-fail">
+                        {d.annulmentReason ? `${d.annulmentReason} ` : ""}Este documento deixou de ser válido. Pode pedir um novo.
+                      </p>
                     )}
                     {(d.status === "disponivel" || d.status === "levantado") && d.hasCopy && (
                       <Link href={`/estudante/documentos/${d.id}`} className="mt-2 inline-flex items-center gap-1.5 text-[13px] font-semibold text-rio hover:text-rio-deep">
@@ -99,8 +125,10 @@ export default async function DocumentosPage({ searchParams }: PageProps<"/estud
           <CardHeader title="Pedir documento" subtitle="A Secretaria prepara-o e avisa quando estiver pronto." />
           {blocked ? (
             <p className="mx-5 mb-5 rounded-xl bg-warn-soft px-3 py-2 text-[13px] text-warn">
-              Regularize as propinas em atraso para pedir novos documentos.
+              Regularize as propinas e pagamentos em atraso para pedir novos documentos.
             </p>
+          ) : kinds.length === 0 ? (
+            <p className="mx-5 mb-5 text-[13px] text-ink-2">A universidade não tem documentos para pedir no portal. Dirija-se à Secretaria.</p>
           ) : available.length === 0 ? (
             <p className="mx-5 mb-5 text-[13px] text-ink-2">Já tem um pedido em curso de cada documento. Aguarde que fiquem prontos.</p>
           ) : (
@@ -109,14 +137,18 @@ export default async function DocumentosPage({ searchParams }: PageProps<"/estud
                 <legend className="mb-1 text-[13px] font-semibold text-ink-2">Documento</legend>
                 {available.map((k, i) => (
                   <label
-                    key={k}
+                    key={k.code}
                     className="flex cursor-pointer gap-3 rounded-xl border border-line px-3 py-2.5 has-[:checked]:border-rio has-[:checked]:bg-rio-soft/40"
                   >
-                    <input type="radio" name="kind" value={k} defaultChecked={i === 0} required className="mt-1 accent-[var(--color-rio)]" />
+                    <input type="radio" name="kind" value={k.code} defaultChecked={i === 0} required className="mt-1 accent-[var(--color-rio)]" />
                     <span>
-                      <span className="block text-[14px] font-medium">{DOCUMENT_KINDS[k].label}</span>
+                      <span className="block text-[14px] font-medium">{k.label}</span>
                       <span className="block text-[12px] text-ink-3">
-                        {DOCUMENT_KINDS[k].hint} Até {DOCUMENT_KINDS[k].days} dias úteis.
+                        {k.hint} Até {k.days} dias úteis
+                        {k.feeCents > 0 ? ", depois de pago." : "."}
+                      </span>
+                      <span className="mt-1 block text-[12px] font-semibold text-ink-2">
+                        {k.freeReplacement ? "Sem custo: substitui o documento anulado" : k.feeCents > 0 ? `Emolumento: ${formatKz(k.feeCents)}` : "Sem custo"}
                       </span>
                     </span>
                   </label>
@@ -125,7 +157,7 @@ export default async function DocumentosPage({ searchParams }: PageProps<"/estud
               <label className="block">
                 <span className="mb-1.5 block text-[13px] font-semibold text-ink-2">Para que efeito (opcional)</span>
                 <input name="purpose" maxLength={200} className="field" placeholder="Ex.: candidatura a bolsa de estudo" />
-                <span className="mt-1 block text-[12px] text-ink-3">Fica escrito na declaração.</span>
+                <span className="mt-1 block text-[12px] text-ink-3">Fica escrito no documento.</span>
               </label>
             </ActionForm>
           )}

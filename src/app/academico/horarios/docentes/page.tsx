@@ -5,6 +5,7 @@ import { ActionForm } from "@/components/action-form";
 import { FormField } from "@/components/form-field";
 import { Card, CardHeader, EmptyState, PageHeader } from "@/components/ui";
 import { formatDate, WEEKDAYS } from "@/lib/locale";
+import { cancelledNote } from "@/lib/calendar";
 import { PERIOD_LABELS, PeriodFields, TimetableTabs } from "../fields";
 
 export const metadata = { title: "Disponibilidade dos docentes · Horários e provas" };
@@ -20,7 +21,9 @@ export default async function LecturerAvailabilityPage({ searchParams }: PagePro
   const viewer = await requirePermission("horarios.gerir");
   const params = await searchParams;
   const [lecturers, semesters] = await Promise.all([listLecturerAvailability(viewer), liveSemesters(viewer)]);
-  const feito = typeof params.feito === "string" ? DONE[params.feito] : undefined;
+  const canceladas = typeof params.canceladas === "string" ? Number.parseInt(params.canceladas, 10) : NaN;
+  const feito =
+    typeof params.feito === "string" && DONE[params.feito] ? `${DONE[params.feito]}${Number.isNaN(canceladas) ? "" : ` ${cancelledNote(canceladas)}`}` : undefined;
   const periods = lecturers.reduce((n, l) => n + l.periods.length, 0);
 
   return (

@@ -69,6 +69,7 @@ export default async function StudentAccountPage({ params }: PageProps<"/tesoura
               studentId={student.studentId}
               requestKey={randomUUID()}
               today={todayInLuanda()}
+              accounts={account.bankAccounts}
               charges={open.map((i) => ({
                 id: i.id,
                 description: i.description,

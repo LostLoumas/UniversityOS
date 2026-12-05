@@ -5,6 +5,7 @@ import { recordPaymentAction } from "@/app/actions/finance";
 import { FormField } from "@/components/form-field";
 import type { FormState } from "@/lib/form-state";
 import { kzInput, needsReference } from "@/lib/finance";
+import { formatIban, type BankAccount } from "@/lib/bank";
 import { formatDate, formatKz, PAYMENT_METHOD_LABEL } from "@/lib/locale";
 
 export type OpenCharge = {
@@ -18,6 +19,9 @@ export type OpenCharge = {
 
 const METHODS = Object.entries(PAYMENT_METHOD_LABEL) as [keyof typeof PAYMENT_METHOD_LABEL, string][];
 
+/** Money that goes into one of the university's accounts, whose proof shows the account. */
+const INTO_ACCOUNT = new Set(["transferencia", "deposito", "multicaixa_express"]);
+
 /**
  * One payment for one charge. The amount starts at what is still owed on the
  * chosen charge; a smaller amount is a partial payment.
@@ -27,11 +31,13 @@ export function PaymentForm({
   charges,
   requestKey,
   today,
+  accounts,
 }: {
   studentId: string;
   charges: OpenCharge[];
   requestKey: string;
   today: string;
+  accounts: BankAccount[];
 }) {
   const [state, action, pending] = useActionState<FormState, FormData>(recordPaymentAction, {});
   const first = charges.find((c) => c.overdue) ?? charges[0];
@@ -120,6 +126,20 @@ export function PaymentForm({
           <input name="paidOn" type="date" defaultValue={today} max={today} required className="field" />
         </FormField>
       </div>
+
+      {INTO_ACCOUNT.has(method) && accounts.length > 0 && (
+        <div className="rounded-xl border border-line bg-sunken/60 px-4 py-3 text-[13px]">
+          <p className="font-semibold text-ink-2">Confira no comprovativo que o dinheiro entrou numa conta da universidade</p>
+          <ul className="mt-1.5 grid gap-1" aria-label="Contas da universidade">
+            {accounts.map((a) => (
+              <li key={a.iban} className="flex flex-wrap gap-x-3">
+                <span className="font-mono tabular text-ink">{formatIban(a.iban)}</span>
+                <span className="text-ink-3">{a.bank}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {state.error && !pending && (
         <p role="alert" className="rounded-xl bg-fail-soft px-3 py-2 text-[13px] font-medium text-fail">

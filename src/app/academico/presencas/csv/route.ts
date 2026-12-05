@@ -36,6 +36,8 @@ export async function GET(request: NextRequest) {
       "Faltas que contam",
       "Assiduidade (%)",
       "Situação",
+      "Aulas previstas",
+      "Pode faltar a mais",
     ],
     ...rows.map((r) => [
       r.studentNumber,
@@ -52,6 +54,9 @@ export async function GET(request: NextRequest) {
       r.summary.effectiveAbsences,
       percent(r.summary.rate),
       r.summary.total ? STANDING_LABEL[r.summary.standing] : "Sem aulas",
+      // Without a timetable there is nothing to count ahead by.
+      r.allowance ? r.allowance.planned : "",
+      r.allowance ? Math.max(r.allowance.left, 0) : "",
     ]),
   ].map((row) => row.map(cell).join(";"));
   return new Response(`﻿${lines.join("\r\n")}\r\n`, {

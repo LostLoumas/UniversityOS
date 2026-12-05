@@ -7,7 +7,7 @@ import { ActionForm } from "@/components/action-form";
 import { PrintButton } from "@/components/print-button";
 import { PrintableTimetable } from "@/components/printable-timetable";
 import { Card, CardHeader, EmptyState, PageHeader, Pill } from "@/components/ui";
-import { EPOCH_LABEL, formatDate, ordinalYear, WEEKDAYS } from "@/lib/locale";
+import { EPOCH_LABEL, formatDate, formatTime, ordinalYear, WEEKDAYS } from "@/lib/locale";
 import { addMinutes, EXAM_KIND_LABEL, LESSON_KIND_LABEL, overfull, TEACHING_DAYS } from "@/lib/timetable";
 import { EXAM_LABELS, ExamFields, OfferingSelect, SLOT_LABELS, SlotFields, TimetableTabs, type PersonChoice, type RoomChoice } from "./fields";
 
@@ -23,6 +23,8 @@ const DONE: Record<string, string> = {
   "prova-marcada-faltam-vigilantes": "Prova marcada e avisada. Ainda tem menos vigilantes do que os precisos para os estudantes inscritos: acrescente-os quando souber quem vigia.",
   "prova-alterada-faltam-vigilantes": "Prova alterada. Ainda tem menos vigilantes do que os precisos para os estudantes inscritos.",
 };
+
+const students = (n: number) => `${n} ${n === 1 ? "estudante" : "estudantes"}`;
 
 /** "Faltam 2 vigilantes": people still needed to watch over a test. */
 const missing = (e: { needed: number; watching: number }) => {
@@ -45,6 +47,7 @@ export default async function TimetablePage({ searchParams }: PageProps<"/academ
   const watching = data ? [] : await listMyInvigilations(viewer);
   const back = `/academico/horarios?semestre=${semester?.id ?? ""}${data ? `&turma=${data.group.id}` : ""}`;
   const feito = typeof params.feito === "string" ? DONE[params.feito] : undefined;
+  const choques = feito && typeof params.choques === "string" ? Number.parseInt(params.choques, 10) || 0 : 0;
 
   return (
     <>
@@ -90,6 +93,12 @@ export default async function TimetablePage({ searchParams }: PageProps<"/academ
         {feito && (
           <p role="status" className="rise mb-4 rounded-[14px] border border-pass/20 bg-pass-soft px-4 py-3 text-[14px] font-medium text-pass">
             {feito}
+          </p>
+        )}
+        {choques > 0 && (
+          <p role="alert" className="rise mb-4 rounded-[14px] border border-warn/25 bg-warn-soft px-4 py-3 text-[14px] text-ink">
+            <strong className="font-semibold">{students(choques)} {choques === 1 ? "tem" : "têm"} outra prova a essa hora</strong>, de uma disciplina que
+            {choques === 1 ? " faz" : " fazem"} com outra turma. A prova ficou marcada: veja quem na lista de provas e mude a data, se puder.
           </p>
         )}
 
@@ -167,6 +176,11 @@ export default async function TimetablePage({ searchParams }: PageProps<"/academ
                             {g.understaffed > 0 && (
                               <Pill t="warn">
                                 {g.understaffed} {g.understaffed === 1 ? "prova sem vigilantes bastantes" : "provas sem vigilantes bastantes"}
+                              </Pill>
+                            )}
+                            {g.clashing > 0 && (
+                              <Pill t="warn">
+                                {g.clashing} {g.clashing === 1 ? "prova coincide" : "provas coincidem"} com outra de estudantes
                               </Pill>
                             )}
                           </span>
@@ -373,7 +387,7 @@ function GroupTimetable({
                             {EXAM_KIND_LABEL[e.kind]} · {EPOCH_LABEL[e.epoch]}
                             {e.room && ` · ${e.room}`}
                           </span>
-                          {(e.invigilators.length > 0 || overfull(e.roomCapacity, e.enrolled) || (!e.past && e.needed > e.watching)) && (
+                          {(e.invigilators.length > 0 || overfull(e.roomCapacity, e.enrolled) || (!e.past && e.needed > e.watching) || e.clashes.length > 0) && (
                             <span className="flex w-full flex-wrap items-center gap-2 pl-0 text-[12px] text-ink-3 sm:pl-27">
                               {e.invigilators.length > 0 && <span>Vigilância: {e.invigilators.map((i) => i.name).join(", ")}</span>}
                               {!e.past && e.needed > e.watching && (
@@ -386,9 +400,29 @@ function GroupTimetable({
                                   {e.enrolled} inscritos, {e.roomCapacity} lugares
                                 </Pill>
                               )}
+                              {e.clashes.length > 0 && <Pill t="warn">{students(new Set(e.clashes.map((c) => c.studentId)).size)} com outra prova</Pill>}
                             </span>
                           )}
                         </summary>
+                        {e.clashes.length > 0 && (
+                          <div className="mt-3 rounded-xl border border-warn/25 bg-warn-soft px-4 py-3 text-[13px]">
+                            <p className="font-semibold">Estudantes com outra prova a essa hora</p>
+                            <ul className="mt-1 space-y-0.5" aria-label="Estudantes com outra prova">
+                              {e.clashes.map((c) => (
+                                <li key={`${c.studentId}:${c.other.id}`}>
+                                  <Link href={`/academico/estudantes/${c.studentId}`} className="font-medium hover:text-rio">
+                                    {c.student}
+                                  </Link>{" "}
+                                  <span className="font-mono text-[12px] text-ink-3">{c.studentNumber}</span>: {EXAM_KIND_LABEL[c.other.kind].toLowerCase()} de {c.other.discipline}{" "}
+                                  (turma {c.other.classCode}),{" "}
+                                  <span className="whitespace-nowrap">
+                                    {formatTime(c.other.startsAt)}–{addMinutes(formatTime(c.other.startsAt), c.other.durationMinutes)}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                         <div className="mt-3 rounded-xl bg-canvas px-4 py-3">
                           <ActionForm
                             action={saveExamAction.bind(null, e.id, back)}

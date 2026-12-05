@@ -190,6 +190,50 @@ describe("settings and activity", () => {
     expect(await saveInstitution(admin, base)).toEqual([]);
   });
 
+  it("keeps the university's bank accounts, checked, for students to pay into", async () => {
+    const before = await getInstitution(admin);
+    expect(before.settings.bankAccounts).toHaveLength(2);
+    const base = {
+      name: before.name,
+      shortName: before.shortName ?? "",
+      nif: before.nif ?? "",
+      email: before.email ?? "",
+      phone: before.phone ?? "",
+      website: before.website ?? "",
+      emailDomain: before.emailDomain ?? "",
+      province: before.province ?? "",
+      municipality: before.municipality ?? "",
+      address: before.address ?? "",
+      pautaVisibility: before.settings.pautaVisibility ?? "numero",
+      paymentReminderDays: before.settings.paymentReminderDays ?? 10,
+      lateFeePercent: before.settings.lateFeePercent ?? 0,
+      lateFeeFrom: before.settings.lateFeeFrom ?? "",
+    };
+    const row = (bank: string, iban: string, holder: string) => ({ bank, iban, holder });
+    const empty = row("", "", "");
+
+    const bad = await saveInstitution(admin, {
+      ...base,
+      bankAccounts: [row("Banco Exemplo", "AO06 9999 0001 0001 2345 6786 2", "Universidade Palanca"), empty, empty],
+    }).catch((e) => e);
+    expect(bad).toBeInstanceOf(AdminError);
+    expect(bad.fieldErrors).toEqual({ iban_0: "Este IBAN não está certo: confira os algarismos." });
+    expect((await getInstitution(admin)).settings.bankAccounts).toEqual(before.settings.bankAccounts);
+
+    // The same accounts as typed in the form (grouped IBANs) change nothing.
+    const same = (before.settings.bankAccounts ?? []).map((a) => row(a.bank, a.iban.replace(/(.{4})/g, "$1 "), a.holder));
+    expect(await saveInstitution(admin, { ...base, bankAccounts: [...same, empty] })).toEqual([]);
+
+    expect(await saveInstitution(admin, { ...base, bankAccounts: [empty, row("Banco Exemplo", "ao06999900010001234567861", "UniPalanca"), empty] })).toEqual([
+      "bankAccounts",
+    ]);
+    expect((await getInstitution(admin)).settings.bankAccounts).toEqual([{ bank: "Banco Exemplo", iban: "AO06999900010001234567861", holder: "UniPalanca" }]);
+    // A form without the accounts leaves them; all rows emptied removes them.
+    expect(await saveInstitution(admin, base)).toEqual([]);
+    expect(await saveInstitution(admin, { ...base, bankAccounts: [empty, empty, empty] })).toEqual(["bankAccounts"]);
+    expect((await getInstitution(admin)).settings.bankAccounts).toEqual([]);
+  });
+
   it("merges the general log with grade workflow events, newest first", async () => {
     const all = await listActivity(admin, { limit: 200 });
     const actions = all.entries.map((e) => e.action);

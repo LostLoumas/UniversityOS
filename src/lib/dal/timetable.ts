@@ -27,6 +27,7 @@ import {
   type SlotInput,
   type UnavailabilityInput,
 } from "@/lib/timetable";
+import { examStudentClashes, sitsExam } from "./clashes";
 import { courseInScope, isCourseInScope } from "./scope";
 
 /**
@@ -47,6 +48,9 @@ import { courseInScope, isCourseInScope } from "./scope";
  *   and its docente and invigilators must be free: not unavailable then, and
  *   not in another test or exam. Checks and writes run under one lock per
  *   university, so two people saving at once can't both pass.
+ * - A student who also takes a disciplina with another turma may be given two
+ *   tests at once: that is flagged on the test and the turma, not refused
+ *   (see `clashes.ts`).
  * - Docentes keep their own unavailable times (every semester, or one); the
  *   Secretaria can too. A time can't be blocked while a lesson, test or
  *   invigilation of theirs is already there.
@@ -151,7 +155,7 @@ export async function listTimetableGroups(viewer: Viewer, semesterId: string) {
   if (!UUID.test(semesterId)) return [];
   const db = await getDb();
   const per = await perInvigilator(db, viewer.tenantId);
-  return db
+  const groups = await db
     .select({
       id: s.classGroups.id,
       code: s.classGroups.code,
@@ -174,6 +178,24 @@ export async function listTimetableGroups(viewer: Viewer, semesterId: string) {
     .where(and(eq(s.offerings.tenantId, viewer.tenantId), eq(s.offerings.semesterId, semesterId), courseInScope(viewer, s.classGroups.courseId)))
     .groupBy(s.classGroups.id, s.courses.name)
     .orderBy(asc(s.courses.name), asc(s.classGroups.yearOfStudy), asc(s.classGroups.code));
+
+  // Tests to come where a student also sits another test at the same time.
+  const upcoming = groups.length
+    ? await db
+        .select({ id: s.examSessions.id, classGroupId: s.offerings.classGroupId })
+        .from(s.examSessions)
+        .innerJoin(s.offerings, eq(s.offerings.id, s.examSessions.offeringId))
+        .where(
+          and(
+            eq(s.examSessions.tenantId, viewer.tenantId),
+            eq(s.offerings.semesterId, semesterId),
+            gte(s.examSessions.startsAt, new Date()),
+            inArray(s.offerings.classGroupId, groups.map((g) => g.id)),
+          ),
+        )
+    : [];
+  const clashing = new Set((await examStudentClashes(db, viewer.tenantId, upcoming.map((e) => e.id))).map((c) => c.examId));
+  return groups.map((g) => ({ ...g, clashing: upcoming.filter((e) => e.classGroupId === g.id && clashing.has(e.id)).length }));
 }
 
 /** One turma's semester: its disciplines, weekly lessons and tests/exams (with their invigilators). */
@@ -249,6 +271,8 @@ export async function getGroupTimetable(viewer: Viewer, classGroupId: string, se
         .orderBy(asc(s.users.fullName))
     : [];
   const per = await perInvigilator(db, viewer.tenantId);
+  const now = new Date();
+  const clashes = await examStudentClashes(db, viewer.tenantId, exams.filter((x) => x.startsAt >= now).map((x) => x.id));
 
   const byId = new Map(offerings.map((o) => [o.id, o]));
   return {
@@ -272,7 +296,9 @@ export async function getGroupTimetable(viewer: Viewer, classGroupId: string, se
         // People watching (the docente counts) against those the students need; 0 needed = not checked.
         watching: (off.lecturerId ? 1 : 0) + invigilators.length,
         needed: invigilatorsNeeded(off.enrolled, per),
-        past: x.startsAt < new Date(),
+        past: x.startsAt < now,
+        // Students who sit another test at the same time (tests to come only).
+        clashes: clashes.filter((c) => c.examId === x.id),
       };
     }),
     perInvigilator: per,
@@ -285,7 +311,7 @@ export async function getGroupTimetable(viewer: Viewer, classGroupId: string, se
  * The faculty a viewer limited to an âmbito works in: their faculty, or their
  * course's. `undefined` when not limited (the whole university).
  */
-async function viewerFaculty(db: Pick<DB, "select">, viewer: Viewer): Promise<string | null | undefined> {
+export async function viewerFaculty(db: Pick<DB, "select">, viewer: Viewer): Promise<string | null | undefined> {
   if (viewer.scopeFacultyId) return viewer.scopeFacultyId;
   if (!viewer.scopeCourseId) return undefined;
   const [c] = await db
@@ -804,12 +830,20 @@ async function personBusy(db: Pick<DB, "select">, tenantId: string, p: Person, s
 const invigilationHref = (role: string) => (role === "lecturer" ? "/docente/horario" : "/academico/horarios");
 
 /** Everyone who needs to know about a test or exam, with where each sees it: the enrolled students, the docente and the invigilators. */
-async function examAudience(db: Pick<DB, "select">, tenantId: string, off: Offering, watchers: { userId: string; role: string }[]) {
+async function examAudience(
+  db: Pick<DB, "select">,
+  tenantId: string,
+  off: Offering,
+  watchers: { userId: string; role: string }[],
+  epoch: "normal" | "recurso" | "especial",
+) {
+  // A recurso or época especial is news only to those admitted to it, once its pauta is open.
+  const exam = { offeringId: sql`${off.id}::uuid`, epoch: sql`${epoch}::assessment_epoch` };
   const students = await db
     .select({ userId: s.students.userId })
     .from(s.offeringEnrollments)
     .innerJoin(s.students, eq(s.students.id, s.offeringEnrollments.studentId))
-    .where(and(eq(s.offeringEnrollments.tenantId, tenantId), eq(s.offeringEnrollments.offeringId, off.id)));
+    .where(and(eq(s.offeringEnrollments.tenantId, tenantId), eq(s.offeringEnrollments.offeringId, off.id), sitsExam(exam, s.offeringEnrollments.studentId)));
   const staff = new Map<string, string>();
   if (off.lecturerUserId) staff.set(off.lecturerUserId, "/docente/horario");
   for (const w of watchers) if (!staff.has(w.userId)) staff.set(w.userId, invigilationHref(w.role));
@@ -854,7 +888,7 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
   if (watchers.length !== wanted.length) throw new TimetableError("Corrija os campos assinalados.", { invigilators: "Escolha os vigilantes da lista." });
   const per = await perInvigilator(db, viewer.tenantId);
 
-  await db.transaction(async (tx) => {
+  const savedId = await db.transaction(async (tx) => {
     await lockTimetable(tx, viewer.tenantId);
     let before: typeof s.examSessions.$inferSelect | undefined;
     if (examId) {
@@ -863,6 +897,22 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
       if (!before || before.offeringId !== off.id) throw new TimetableError("Prova não encontrada.");
     }
     const room = await bookableRoom(tx, viewer.tenantId, exam.roomId, before?.roomId, off);
+    // Not on a day without lessons (feriado, pausa) of the university or the turma's faculty.
+    const [closed] = await tx
+      .select({ label: s.teachingBreaks.label })
+      .from(s.teachingBreaks)
+      .where(
+        and(
+          eq(s.teachingBreaks.tenantId, viewer.tenantId),
+          lte(s.teachingBreaks.startsOn, exam.date),
+          gte(s.teachingBreaks.endsOn, exam.date),
+          or(
+            isNull(s.teachingBreaks.facultyId),
+            sql`${s.teachingBreaks.facultyId} = (select d.faculty_id from courses c join departments d on d.id = c.department_id where c.id = ${off.courseId})`,
+          ),
+        ),
+      );
+    if (closed) throw new TimetableError("Corrija os campos assinalados.", { date: `${formatDate(exam.date)} não tem aulas nem provas: ${closed.label}.` });
     const clash = await examClash(tx, viewer.tenantId, off, startsAt, exam.durationMinutes, exam.roomId, examId);
     if (clash) throw new TimetableError(clash);
     if (off.lecturerId && off.lecturerUserId) {
@@ -900,7 +950,7 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
     const notices: (typeof s.notifications.$inferInsert)[] = [];
     if (moved) {
       // Everyone, invigilators included (new ones hear it here).
-      for (const { userId, href } of await examAudience(tx, viewer.tenantId, off, watchers)) {
+      for (const { userId, href } of await examAudience(tx, viewer.tenantId, off, watchers, exam.epoch)) {
         notices.push({
           tenantId: viewer.tenantId,
           userId,
@@ -929,7 +979,7 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
     }
     if (notices.length) await tx.insert(s.notifications).values(notices);
 
-    if (!moved && !added.length && !removed.length) return; // nothing changed
+    if (!moved && !added.length && !removed.length) return id!; // nothing changed
     const who = added.length || removed.length ? `; vigilantes: ${watchers.map((w) => w.name).join(", ") || "nenhum"}` : "";
     await recordAudit(
       {
@@ -946,8 +996,15 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
       },
       tx,
     );
+    return id!;
   });
-  return { watching: (off.lecturerId ? 1 : 0) + watchers.length, needed: invigilatorsNeeded(off.enrolled, per) };
+  // Students who also sit another test then: allowed, but said (only for a test to come).
+  const clashes = startsAt >= new Date() ? await examStudentClashes(db, viewer.tenantId, [savedId]) : [];
+  return {
+    watching: (off.lecturerId ? 1 : 0) + watchers.length,
+    needed: invigilatorsNeeded(off.enrolled, per),
+    clashingStudents: new Set(clashes.map((c) => c.studentId)).size,
+  };
 }
 
 export async function deleteExam(viewer: Viewer, examId: string) {
@@ -965,7 +1022,7 @@ export async function deleteExam(viewer: Viewer, examId: string) {
     await tx.delete(s.examSessions).where(eq(s.examSessions.id, examId));
     // Only a test still to come is news to anyone.
     if (exam.startsAt > new Date()) {
-      const audience = await examAudience(tx, viewer.tenantId, off, watchers);
+      const audience = await examAudience(tx, viewer.tenantId, off, watchers, exam.epoch);
       if (audience.length) {
         await tx.insert(s.notifications).values(
           audience.map(({ userId, href }) => ({
@@ -1160,7 +1217,7 @@ export async function notifyOutgrownRooms(tx: Pick<DB, "select" | "insert">, ten
 /* ───────────────────────── Docentes' availability ───────────────────────── */
 
 /** The docente whose availability is being changed: the viewer (lecturerId null) or, for the Secretaria, one in its âmbito. */
-async function lecturerFor(db: Pick<DB, "select">, viewer: Viewer, lecturerId: string | null) {
+export async function lecturerFor(db: Pick<DB, "select">, viewer: Viewer, lecturerId: string | null) {
   const cols = { id: s.lecturers.id, userId: s.lecturers.userId, name: s.users.fullName };
   if (lecturerId === null) {
     const [me] = await db

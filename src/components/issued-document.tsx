@@ -1,30 +1,38 @@
 import type { ReactNode } from "react";
 import { formatVerificationCode } from "@/lib/finance";
-import { DOCUMENT_KINDS, ordinal, type DocumentContent, type DocumentKind } from "@/lib/documents";
+import { listsGrades, ordinal, printedAs, purposeLead, type DocumentContent } from "@/lib/documents";
 import { resultLabel } from "@/lib/grading";
 import { formatDate, REGIME_LABEL } from "@/lib/locale";
 import { formatGrade } from "./ui";
 
 /**
  * An issued declaration or certificate, as printed. Everything on it comes
- * from `content`, frozen when the Secretaria issued it, so a reprint next
- * year says what it said then.
+ * from `content`, frozen when the Secretaria issued it (the kind's name and
+ * text included), so a reprint next year says what it said then.
  */
 export function IssuedDocument({
   kind,
+  title,
   issuedAt,
   verificationCode,
   content: c,
   verifyAt,
+  annulledAt,
 }: {
-  kind: DocumentKind;
+  kind: string;
+  /** The request's title, for documents issued before kinds could be changed. */
+  title: string;
   issuedAt: Date;
   verificationCode: string;
   content: DocumentContent;
   /** The portal's address, for the public check at /verificar. */
   verifyAt?: string;
+  /** Set once the Secretaria annulled it: the copy is shown crossed out. */
+  annulledAt?: Date | null;
 }) {
   const st = c.student;
+  const doc = printedAs(kind, title, c);
+  const model = doc.model;
   const regime = REGIME_LABEL[st.regime as keyof typeof REGIME_LABEL] ?? st.regime;
   const place = c.institution.municipality ?? c.institution.province ?? "Luanda";
   const who = (
@@ -35,7 +43,20 @@ export function IssuedDocument({
   );
 
   return (
-    <article className="card rise mx-auto max-w-3xl p-8 md:p-14">
+    <article className="card rise relative mx-auto max-w-3xl overflow-hidden p-8 md:p-14">
+      {annulledAt && (
+        <>
+          <p className="relative z-10 -mx-8 -mt-8 mb-8 bg-fail-soft px-8 py-3 text-center text-[13px] font-semibold text-fail md:-mx-14 md:-mt-14 md:mb-10">
+            Documento anulado a {formatDate(annulledAt)}. Não é válido.
+          </p>
+          <span
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 left-1/2 z-10 -translate-x-1/2 -translate-y-1/2 -rotate-[24deg] rounded-xl border-4 border-fail/40 px-8 py-2 font-display text-[64px] tracking-[0.2em] text-fail/30 uppercase select-none md:text-[96px]"
+          >
+            Anulado
+          </span>
+        </>
+      )}
       <header className="border-b border-line pb-6 text-center">
         <p className="font-display text-[26px] font-medium">{c.institution.name}</p>
         <p className="mt-1 text-[13px] text-ink-3">
@@ -49,32 +70,37 @@ export function IssuedDocument({
             {c.institution.province && <>, {c.institution.province}</>}
           </p>
         )}
-        <h1 className="eyebrow mt-8 text-[13px]">{DOCUMENT_KINDS[kind].label}</h1>
+        <h1 className="eyebrow mt-8 text-[13px]">{doc.label}</h1>
       </header>
 
       <div className="space-y-4 py-8 text-[15px] leading-[1.8] text-ink">
-        {kind === "declaracao_matricula" && (
+        {model === "matricula" && (
           <p>
             Para os devidos efeitos, declara-se que {who}, se encontra matriculado(a) no {ordinal(st.yearOfStudy)} ano do curso de{" "}
             {st.degree} em {st.course}, regime {regime.toLowerCase()}
             {c.academicYear && <>, no ano lectivo {c.academicYear}</>}.
           </p>
         )}
-        {kind === "declaracao_frequencia" && (
+        {model === "frequencia" && (
           <p>
             Para os devidos efeitos, declara-se que {who}, frequenta o {ordinal(st.yearOfStudy)} ano do curso de {st.degree} em {st.course}
             {st.classCode && <>, turma {st.classCode}</>}, regime {regime.toLowerCase()}
             {c.academicYear && <>, no ano lectivo {c.academicYear}</>}.
           </p>
         )}
-        {(kind === "certificado_notas" || kind === "historico") && (
+        {listsGrades(model) && (
           <p>
             Certifica-se que {who}, do curso de {st.degree} em {st.course}, obteve
-            {kind === "certificado_notas" ? " aprovação nas disciplinas" : " os resultados"} abaixo indicados, segundo as pautas publicadas
+            {model === "notas" ? " aprovação nas disciplinas" : " os resultados"} abaixo indicados, segundo as pautas publicadas
             até à data deste documento.
           </p>
         )}
-        {c.purpose && <p>Esta {kind.startsWith("declaracao") ? "declaração" : "certidão"} destina-se a: {c.purpose}.</p>}
+        {model === "texto" && doc.body?.split("\n\n").map((p, i) => <p key={i}>{p}</p>)}
+        {c.purpose && (
+          <p>
+            {purposeLead(doc.label)} destina-se a: {c.purpose}.
+          </p>
+        )}
         <p>Por ser verdade e me ter sido pedida, passa-se a presente, que vai assinada e autenticada com o selo branco desta instituição.</p>
       </div>
 
@@ -91,7 +117,7 @@ export function IssuedDocument({
                   <th>Disciplina</th>
                   <th className="text-right">Créd.</th>
                   <th className="text-right">Nota</th>
-                  {kind === "historico" && <th>Resultado</th>}
+                  {model === "historico" && <th>Resultado</th>}
                 </tr>
               </thead>
               <tbody>
@@ -104,7 +130,7 @@ export function IssuedDocument({
                     <td>{g.discipline}</td>
                     <td className="text-right tabular">{g.credits}</td>
                     <td className="text-right font-mono font-medium">{g.final === null ? "—" : formatGrade(g.final)}</td>
-                    {kind === "historico" && <td className="text-[13px]">{resultLabel(g.result)}</td>}
+                    {model === "historico" && <td className="text-[13px]">{resultLabel(g.result)}</td>}
                   </tr>
                 ))}
               </tbody>

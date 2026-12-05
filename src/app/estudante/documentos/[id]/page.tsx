@@ -21,11 +21,21 @@ export default async function IssuedDocumentPage({ params }: PageProps<"/estudan
         <Link href="/estudante/documentos" className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-2 hover:text-ink">
           <ArrowLeft className="size-4" /> Documentos
         </Link>
-        <PrintButton className="btn btn-primary">
-          <Download className="size-4" /> Descarregar PDF
-        </PrintButton>
+        {!doc.annulled && (
+          <PrintButton className="btn btn-primary">
+            <Download className="size-4" /> Descarregar PDF
+          </PrintButton>
+        )}
       </div>
-      <IssuedDocument kind={doc.kind} issuedAt={doc.issuedAt} verificationCode={doc.verificationCode} content={doc.content} verifyAt={await siteOrigin()} />
+      <IssuedDocument
+        kind={doc.kind}
+        title={doc.title}
+        issuedAt={doc.issuedAt}
+        verificationCode={doc.verificationCode}
+        content={doc.content}
+        verifyAt={await siteOrigin()}
+        annulledAt={doc.annulled?.at}
+      />
     </>
   );
 }

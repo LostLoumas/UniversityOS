@@ -8,7 +8,7 @@
  * not need a schema rewrite.
  */
 import { sql } from "drizzle-orm";
-import type { DocumentContent, DocumentKind } from "@/lib/documents";
+import type { DocumentContent, DocumentModel } from "@/lib/documents";
 import type { GradingRules } from "@/lib/grading";
 import {
   type AnyPgColumn,
@@ -16,6 +16,7 @@ import {
   boolean,
   check,
   date,
+  foreignKey,
   integer,
   index,
   jsonb,
@@ -135,6 +136,7 @@ export const documentStatus = pgEnum("document_status", [
   "disponivel",
   "levantado",
   "recusado",
+  "anulado",
 ]);
 
 /* ─────────────────────────── Tenant ─────────────────────────── */
@@ -161,6 +163,10 @@ export type InstitutionSettings = {
   attendanceEditDays?: number;
   /** One invigilator (the discipline's docente included) for every this many students in a test; 0 = not checked. Missing = 40. */
   studentsPerInvigilator?: number;
+  /** Disciplinas em atraso a student may carry and still move up a year at renewal. Missing = 2. */
+  maxOwedToProgress?: number;
+  /** Where students pay by transfer, deposit or Multicaixa Express (src/lib/bank.ts). Missing or empty = ask at the Tesouraria. */
+  bankAccounts?: { bank: string; iban: string; holder: string }[];
 };
 
 export const institutions = pgTable("institutions", {
@@ -679,6 +685,55 @@ export const lecturerUnavailability = pgTable(
   (t) => [index("lecturer_unavailability_idx").on(t.tenantId, t.lecturerId, t.weekday)],
 );
 
+/**
+ * Days without lessons (feriados, pausas lectivas, a day the university
+ * closes), for the whole university or one faculty. Weekly lessons that fall
+ * on them don't happen: they aren't counted as lessons to come, nor asked for
+ * a roll call. From `startsOn` to `endsOn`, both included.
+ */
+export const teachingBreaks = pgTable(
+  "teaching_breaks",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    startsOn: date("starts_on").notNull(),
+    endsOn: date("ends_on").notNull(),
+    label: text("label").notNull(),
+    kind: text("kind").$type<"feriado" | "pausa" | "outro">().notNull().default("feriado"),
+    /** Only this faculty's lessons; null for the whole university. */
+    facultyId: uuid("faculty_id").references(() => faculties.id),
+    createdBy: uuid("created_by").references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [index("teaching_breaks_tenant_idx").on(t.tenantId, t.startsOn), check("teaching_breaks_dates_ck", sql`${t.endsOn} >= ${t.startsOn}`)],
+);
+
+/**
+ * One weekly lesson that won't happen (or didn't) on one date: cancelled by
+ * its docente or the Secretaria, with the reason the students are given.
+ */
+export const lessonCancellations = pgTable(
+  "lesson_cancellations",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    offeringId: uuid("offering_id")
+      .notNull()
+      .references(() => offerings.id),
+    scheduleEntryId: uuid("schedule_entry_id")
+      .notNull()
+      .references(() => scheduleEntries.id, { onDelete: "cascade" }),
+    onDate: date("on_date").notNull(),
+    reason: text("reason").notNull(),
+    cancelledBy: uuid("cancelled_by").references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("lesson_cancellations_slot_uq").on(t.scheduleEntryId, t.onDate),
+    index("lesson_cancellations_tenant_idx").on(t.tenantId, t.offeringId, t.onDate),
+  ],
+);
+
 /** Staff who watch over (vigiam) a test or exam: docentes or Secretaria staff. */
 export const examInvigilators = pgTable(
   "exam_invigilators",
@@ -850,6 +905,38 @@ export const attendanceAlerts = pgTable(
   (t) => [uniqueIndex("attendance_alerts_uq").on(t.studentId, t.offeringId, t.level)],
 );
 
+/**
+ * A student admitted to a disciplina's época normal exam despite falling below
+ * the attendance minimum, by decision of the Secretaria (illness with a medical
+ * note, a decision of the director). At most one in force per student and
+ * disciplina; a revoked one is kept with who revoked it and why.
+ */
+export const examAdmissions = pgTable(
+  "exam_admissions",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    offeringId: uuid("offering_id")
+      .notNull()
+      .references(() => offerings.id),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    reason: text("reason").notNull(),
+    grantedBy: uuid("granted_by")
+      .notNull()
+      .references(() => users.id),
+    grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
+    revokedBy: uuid("revoked_by").references(() => users.id),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revocationReason: text("revocation_reason"),
+  },
+  (t) => [
+    uniqueIndex("exam_admissions_active_uq").on(t.offeringId, t.studentId).where(sql`${t.revokedAt} is null`),
+    index("exam_admissions_tenant_idx").on(t.tenantId, t.offeringId),
+  ],
+);
+
 /* ─────────────────────────── Finance ─────────────────────────── */
 
 /** All money is stored in cêntimos de Kwanza (1 Kz = 100 cêntimos). */
@@ -971,6 +1058,43 @@ export const notifications = pgTable(
   (t) => [index("notifications_user_idx").on(t.tenantId, t.userId)],
 );
 
+/**
+ * The kinds of document students may ask the Secretaria for, set by the
+ * administrator: the name, what it is for, the indicative time, the
+ * emolumento and what it says when printed (`model`, see DOCUMENT_MODELS in
+ * src/lib/documents.ts; "texto" prints `body`). A kind that has been asked
+ * for is retired (`requestable` false) rather than deleted, and keeps its model.
+ */
+export const documentTypes = pgTable(
+  "document_types",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    /** What requests carry in `academic_documents.kind`; made from the first label, never changed. */
+    code: text("code").notNull(),
+    label: text("label").notNull(),
+    hint: text("hint").notNull(),
+    /** Indicative time, in working days. */
+    days: smallint("days").notNull(),
+    /** Emolumento in cêntimos, charged when a student asks; 0 = free. */
+    feeCents: integer("fee_cents").notNull().default(0),
+    model: text("model").$type<DocumentModel>().notNull(),
+    body: text("body"),
+    requestable: boolean("requestable").notNull().default(true),
+    position: smallint("position").notNull().default(0),
+    createdAt: createdAt(),
+    updatedBy: uuid("updated_by").references(() => users.id),
+    updatedAt: timestamp("updated_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("document_types_code_uq").on(t.tenantId, t.code),
+    uniqueIndex("document_types_label_uq").on(t.tenantId, sql`lower(${t.label})`),
+    check("document_types_days_ck", sql`${t.days} between 1 and 60`),
+    check("document_types_fee_ck", sql`${t.feeCents} >= 0`),
+    check("document_types_body_ck", sql`(${t.model} = 'texto') = (${t.body} is not null)`),
+  ],
+);
+
 export const academicDocuments = pgTable(
   "academic_documents",
   {
@@ -979,8 +1103,8 @@ export const academicDocuments = pgTable(
     studentId: uuid("student_id")
       .notNull()
       .references(() => students.id),
-    /** One of DOCUMENT_KINDS in src/lib/documents.ts. */
-    kind: text("kind").$type<DocumentKind>().notNull(),
+    /** The kind's code in `document_types`. */
+    kind: text("kind").notNull(),
     title: text("title").notNull(),
     /** What the student needs it for ("para efeitos de bolsa de estudo"); printed on declarations. */
     purpose: text("purpose"),
@@ -996,18 +1120,32 @@ export const academicDocuments = pgTable(
     rejectedBy: uuid("rejected_by").references(() => users.id),
     rejectedAt: timestamp("rejected_at", { withTimezone: true }),
     rejectionReason: text("rejection_reason"),
+    /** An issued document withdrawn by the Secretaria (wrong data, issued by mistake): its code then checks as annulled. */
+    annulledBy: uuid("annulled_by").references(() => users.id),
+    annulledAt: timestamp("annulled_at", { withTimezone: true }),
+    annulmentReason: text("annulment_reason"),
     /** Printed on the issued document so anyone can check it is genuine: 16 hex characters, random. */
     verificationCode: text("verification_code"),
     /** What the document says, frozen when it is issued: later changes to the record don't rewrite it. */
     content: jsonb("content").$type<DocumentContent>(),
+    /** The emolumento charged for it (kind "emolumento"); null when the kind was free or the request predates fees. */
+    invoiceId: uuid("invoice_id").references(() => invoices.id),
+    /** Set on annulment when the student may ask for the same kind again without paying (the Secretaria's mistake). */
+    freeReplacement: boolean("free_replacement").notNull().default(false),
+    /** The annulled document this request replaces free of charge. */
+    replacesId: uuid("replaces_id").references((): AnyPgColumn => academicDocuments.id),
   },
   (t) => [
     index("documents_tenant_student_idx").on(t.tenantId, t.studentId),
     uniqueIndex("documents_verification_uq").on(t.verificationCode),
+    uniqueIndex("documents_invoice_uq").on(t.invoiceId),
+    // An annulled document is replaced free of charge once.
+    uniqueIndex("documents_replaces_uq").on(t.replacesId),
     // One open request per document kind: asking twice doesn't make it come faster.
     uniqueIndex("documents_open_request_uq")
       .on(t.studentId, t.kind)
       .where(sql`${t.status} in ('solicitado', 'em_processamento')`),
+    foreignKey({ name: "documents_kind_fk", columns: [t.tenantId, t.kind], foreignColumns: [documentTypes.tenantId, documentTypes.code] }),
   ],
 );
 

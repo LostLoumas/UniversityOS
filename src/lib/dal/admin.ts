@@ -5,6 +5,7 @@ import type { InstitutionSettings } from "@/db/schema";
 import type { Viewer } from "@/lib/auth";
 import { type AttendancePolicy, validateAttendancePolicy } from "@/lib/attendance";
 import { AUDIT_GROUPS, recordAudit, type AuditGroup } from "@/lib/audit";
+import { bankAccounts, parseBankAccounts, sameAccounts, type BankAccountInput } from "@/lib/bank";
 import { fold, isValidBI, normalizePhone, PROVINCES } from "@/lib/locale";
 import {
   can,
@@ -616,6 +617,10 @@ export type InstitutionInput = {
   attendance?: AttendancePolicy;
   /** Students per invigilator in a test; 0 = not checked. Left out by callers that don't edit it. */
   studentsPerInvigilator?: number;
+  /** Disciplinas em atraso allowed to move up a year. Left out by callers that don't edit it. */
+  maxOwedToProgress?: number;
+  /** The bank accounts as typed, in order (empty rows dropped). Left out by callers that don't edit them. */
+  bankAccounts?: BankAccountInput[];
 };
 
 const FIELD_LABEL: Record<string, string> = {
@@ -638,6 +643,8 @@ const FIELD_LABEL: Record<string, string> = {
   attendanceLatesPerAbsence: "atrasos por falta",
   attendanceEditDays: "prazo de correcção das presenças",
   studentsPerInvigilator: "estudantes por vigilante",
+  maxOwedToProgress: "disciplinas em atraso para transitar",
+  bankAccounts: "contas bancárias",
 };
 
 export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
@@ -670,6 +677,12 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
   if (perInvigilator !== undefined && (!Number.isInteger(perInvigilator) || perInvigilator < 0 || perInvigilator > 500)) {
     errors.studentsPerInvigilator = "Entre 0 e 500 estudantes (0 = não verificar).";
   }
+  const maxOwed = input.maxOwedToProgress;
+  if (maxOwed !== undefined && (!Number.isInteger(maxOwed) || maxOwed < 0 || maxOwed > 20)) {
+    errors.maxOwedToProgress = "Entre 0 e 20 disciplinas.";
+  }
+  const banks = input.bankAccounts ? parseBankAccounts(input.bankAccounts) : null;
+  if (banks) Object.assign(errors, banks.errors);
   if (Object.keys(errors).length) throw new AdminError("Corrija os campos assinalados.", errors);
 
   const db = await getDb();
@@ -687,6 +700,8 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
       attendanceEditDays: input.attendance.editDays,
     }),
     ...(perInvigilator !== undefined && { studentsPerInvigilator: perInvigilator }),
+    ...(maxOwed !== undefined && { maxOwedToProgress: maxOwed }),
+    ...(banks && { bankAccounts: banks.accounts }),
   };
   const next = {
     name: t(input.name),
@@ -715,10 +730,12 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
         "attendanceLatesPerAbsence",
         "attendanceEditDays",
         "studentsPerInvigilator",
+        "maxOwedToProgress",
       ] as const
     ).filter(
       (k) => (before.settings[k] ?? null) !== (settings[k] ?? null),
     ),
+    ...(sameAccounts(bankAccounts(before.settings), bankAccounts(settings)) ? [] : ["bankAccounts"]),
   ];
   if (!changed.length) return [];
   await db.update(s.institutions).set({ ...next, settings }).where(eq(s.institutions.id, viewer.tenantId));

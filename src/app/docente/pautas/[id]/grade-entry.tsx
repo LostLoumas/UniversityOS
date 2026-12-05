@@ -18,6 +18,8 @@ export type RosterRow = {
   /** Below the attendance minimum: no exam. */
   excludedForAbsence: boolean;
   attendanceRate: number | null;
+  /** Below the minimum, but admitted to the exam by the Secretaria. */
+  admittedDespiteAbsences?: boolean;
 };
 
 type Draft = { continuous: string; exam: string; examAbsent: boolean };
@@ -137,6 +139,7 @@ export function GradeEntry({
                       Excluído do exame por faltas{r.attendanceRate !== null && <> · {formatRate(r.attendanceRate)} de presenças</>}
                     </span>
                   )}
+                  {r.admittedDespiteAbsences && <span className="block text-[12px] text-rio">Admitido ao exame pela Secretaria, apesar das faltas</span>}
                 </td>
                 <td className="text-right">
                   <GradeInput

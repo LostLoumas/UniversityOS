@@ -27,8 +27,12 @@ export function PageHeader({
   );
 }
 
-export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <section className={`card rise ${className}`}>{children}</section>;
+export function Card({ children, className = "", id }: { children: ReactNode; className?: string; id?: string }) {
+  return (
+    <section id={id} className={`card rise ${className}`}>
+      {children}
+    </section>
+  );
 }
 
 export function CardHeader({

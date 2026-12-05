@@ -18,6 +18,7 @@ export default function TesourariaLayout({ children }: LayoutProps<"/tesouraria"
         },
         { href: "/tesouraria/caixa", label: "Fecho de caixa", perms: ["pagamentos.registar", "tesouraria.relatorios"] },
         { href: "/tesouraria/dividas", label: "Dívidas", perms: ["tesouraria.relatorios"] },
+        { href: "/tesouraria/relatorios", label: "Relatórios", perms: ["tesouraria.relatorios"] },
       ]}
     >
       {children}

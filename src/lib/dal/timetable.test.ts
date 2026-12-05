@@ -547,7 +547,7 @@ describe("timetable follow-ups", () => {
     await expect(saveExam(secretaria, null, ei204.id, exam({ date: "2030-01-23" }), [student.userId])).rejects.toMatchObject({ fieldErrors: { invigilators: expect.any(String) } });
 
     const staffing = await saveExam(secretaria, null, ei204.id, exam({ date: "2030-01-23" }), [secretaria.userId]);
-    expect(staffing).toEqual({ watching: 2, needed: Math.ceil(ei204.enrolled / 40) });
+    expect(staffing).toEqual({ watching: 2, needed: Math.ceil(ei204.enrolled / 40), clashingStudents: 0 });
     const set = (await getGroupTimetable(secretaria, second.id, semesterId))!.exams.find((e) => e.date === "2030-01-23")!;
     expect(set).toMatchObject({ invigilators: [{ id: secretaria.userId, name: "Teresa Neto" }], watching: 2 });
     expect((await noticesFor(secretaria.userId)).at(-1)).toMatchObject({ title: "Prova de frequência de Matemática Discreta marcada", href: "/academico/horarios" });

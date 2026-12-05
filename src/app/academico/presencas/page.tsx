@@ -2,10 +2,11 @@ import Link from "next/link";
 import { Download } from "lucide-react";
 import { requirePermission } from "@/lib/auth";
 import { getAttendanceOverview, getOfferingAttendance, overviewFilters, overviewQuery } from "@/lib/dal/attendance";
-import { Card, CardHeader, EmptyState, PageHeader, Segmented, Stat } from "@/components/ui";
+import { Card, CardHeader, EmptyState, PageHeader, Pill, Segmented, Stat } from "@/components/ui";
 import { CountsLine, RateBar, RateFigure, StandingPill } from "@/components/attendance-parts";
 import { LessonsTable } from "@/components/attendance-tables";
-import { formatRate } from "@/lib/attendance";
+import { allowanceText, formatRate } from "@/lib/attendance";
+import { formatDate } from "@/lib/locale";
 import { can } from "@/lib/permissions";
 
 export const metadata = { title: "Presenças · Área Académica" };
@@ -29,6 +30,9 @@ export default async function AcademicAttendancePage({ searchParams }: PageProps
         description={`Assiduidade por estudante e disciplina, contando só aulas submetidas pelos docentes. Mínimo para exame: ${policy.minPercent}%; aviso abaixo de ${policy.warningPercent}%.`}
         actions={
           <>
+            <Link href="/academico/presencas/admissoes" className="btn btn-quiet">
+              Admissões a exame
+            </Link>
             <Link href="/academico/presencas/justificacoes" className="btn btn-quiet">
               Justificações{stats.pendingJustifications > 0 && <span className="rounded-full bg-warn px-1.5 text-[12px] text-white tabular">{stats.pendingJustifications}</span>}
             </Link>
@@ -118,6 +122,11 @@ export default async function AcademicAttendancePage({ searchParams }: PageProps
                         Turma {r.classCode} · {r.lecturerName ?? "sem docente"}
                       </span>
                       <CountsLine summary={r.summary} className="mt-0.5" />
+                      {r.allowance && r.summary.standing !== "regular" && (
+                        <span className={`block text-[12px] ${r.allowance.left < 0 ? "text-fail" : "text-ink-2"}`}>
+                          {allowanceText(r.allowance, r.summary.standing)} {r.allowance.planned} aulas previstas até {formatDate(r.allowance.until)}.
+                        </span>
+                      )}
                     </td>
                     <td>
                       <RateBar rate={r.summary.rate} minPercent={policy.minPercent} warningPercent={policy.warningPercent} />
@@ -126,7 +135,10 @@ export default async function AcademicAttendancePage({ searchParams }: PageProps
                       <RateFigure rate={r.summary.rate} standing={r.summary.standing} />
                     </td>
                     <td>
-                      <StandingPill standing={r.summary.standing} lessons={r.summary.total} />
+                      <span className="flex flex-wrap gap-1.5">
+                        <StandingPill standing={r.summary.standing} lessons={r.summary.total} />
+                        {r.admitted && <Pill t="rio">Admitido ao exame</Pill>}
+                      </span>
                     </td>
                   </tr>
                 ))}

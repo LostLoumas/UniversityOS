@@ -25,6 +25,19 @@ export function overlaps(aStart: string, aEnd: string, bStart: string, bEnd: str
   return aStart < bEnd && bStart < aEnd;
 }
 
+/** For each item, the others it clashes with (`clash` is symmetric). */
+export function clashesAmong<T extends { id: string }>(items: T[], clash: (a: T, b: T) => boolean) {
+  const found = new Map<string, T[]>();
+  items.forEach((a, i) => {
+    for (const b of items.slice(i + 1)) {
+      if (!clash(a, b)) continue;
+      found.set(a.id, [...(found.get(a.id) ?? []), b]);
+      found.set(b.id, [...(found.get(b.id) ?? []), a]);
+    }
+  });
+  return found;
+}
+
 /** "HH:MM" plus minutes, or null past midnight. */
 export function addMinutes(time: string, minutes: number) {
   const [h, m] = time.split(":").map(Number);

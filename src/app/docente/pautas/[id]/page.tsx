@@ -30,6 +30,7 @@ export default async function LecturerSheetPage({ params }: PageProps<"/docente/
     examAbsent: r.grade?.examAbsent ?? false,
     excludedForAbsence: r.excludedForAbsence,
     attendanceRate: r.attendanceRate,
+    admittedDespiteAbsences: r.admittedDespiteAbsences,
   }));
   const excludedCount = roster.filter((r) => r.excludedForAbsence).length;
   // Remount the form whenever saved data changes on the server.

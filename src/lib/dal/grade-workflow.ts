@@ -6,7 +6,7 @@ import { computeFor, EPOCH_RANK, isPassing, isValidGrade, type Epoch, type Grade
 import { recordAudit } from "@/lib/audit";
 import { EPOCH_LABEL } from "@/lib/locale";
 import { can, canAny } from "@/lib/permissions";
-import { absenceExclusions } from "./attendance";
+import { absenceExclusions, admittedDespiteAbsences } from "./attendance";
 import { resolveScheme, sheetScheme } from "./rules";
 import { courseInScope, isCourseInScope } from "./scope";
 
@@ -480,12 +480,15 @@ export async function getSheetDetail(viewer: Viewer, sheetId: string) {
   // Until validation, exclusions follow the attendance as it stands; after it, the pauta keeps what was validated.
   const live = sheet.status === "rascunho" || sheet.status === "devolvida" || sheet.status === "submetida";
   const exclusions = sheet.epoch !== "normal" ? NO_EXCLUSIONS : live ? await absenceExclusions(db, viewer.tenantId, offeringId) : null;
+  // Below the minimum, but admitted to the exam by the Secretaria (shown while it still decides the pauta).
+  const admitted = sheet.epoch === "normal" && live ? await admittedDespiteAbsences(db, viewer.tenantId, [offeringId]) : new Set<string>();
   const rosterWithAttendance = roster.map((r) => {
     const ex = exclusions?.get(r.studentId);
     return {
       ...r,
       excludedForAbsence: exclusions ? Boolean(ex) : Boolean(r.grade?.excludedForAbsence),
       attendanceRate: ex?.rate ?? null,
+      admittedDespiteAbsences: admitted.has(`${offeringId}:${r.studentId}`),
     };
   });
   return { sheet, meta, roster: rosterWithAttendance, audit, scheme };

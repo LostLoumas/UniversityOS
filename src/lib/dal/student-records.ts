@@ -1,8 +1,9 @@
 import "server-only";
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb, schema as s, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { recordAudit } from "@/lib/audit";
+import { isPassing } from "@/lib/grading";
 import { can } from "@/lib/permissions";
 import { ENROLLMENT_LABEL, formatDate, ordinalYear, REGIME_LABEL, todayInLuanda } from "@/lib/locale";
 import {
@@ -17,6 +18,7 @@ import {
 } from "@/lib/registration";
 import { feeInvoices, getCurrentAcademicYear } from "./registration";
 import { courseInScope } from "./scope";
+import { studentClashes } from "./clashes";
 import { notifyOutgrownRooms } from "./timetable";
 
 /**
@@ -183,7 +185,7 @@ async function turmaOfferings(tx: Tx, tenantId: string, classGroupId: string, ac
   return rows;
 }
 
-async function recordsIn(tx: Tx, studentId: string, offeringIds: string[]) {
+async function recordsIn(tx: Pick<DB, "select">, studentId: string, offeringIds: string[]) {
   if (!offeringIds.length) return new Set<string>();
   const graded = await tx
     .select({ offeringId: s.gradeSheets.offeringId })
@@ -458,5 +460,189 @@ export async function renewEnrolment(
       href: invoices ? "/estudante/propinas" : "/estudante/perfil",
     });
     return { academicYear: ay.label, disciplines, invoices };
+  });
+}
+
+/* ───────────── Disciplinas owed, taken with another turma ───────────── */
+
+/**
+ * The offerings of the current academic year in the student's course, with
+ * what the Secretaria needs to know about each for this student.
+ */
+async function courseOfferings(tx: Pick<DB, "select">, tenantId: string, studentId: string, courseId: string, academicYearId: string) {
+  return tx
+    .select({
+      id: s.offerings.id,
+      disciplineId: s.offerings.disciplineId,
+      discipline: s.disciplines.name,
+      code: s.disciplines.code,
+      yearOfStudy: s.disciplines.yearOfStudy,
+      classGroupId: s.offerings.classGroupId,
+      classCode: s.classGroups.code,
+      semester: s.semesters.label,
+      // The época normal pauta: still open to new students while the docente is entering it.
+      sheetStatus: sql<string | null>`(select gs.status from grade_sheets gs where gs.offering_id = ${s.offerings.id} and gs.epoch = 'normal' limit 1)`,
+      enrolled: sql<boolean>`exists (select 1 from offering_enrollments oe where oe.offering_id = ${s.offerings.id} and oe.student_id = ${studentId})`,
+    })
+    .from(s.offerings)
+    .innerJoin(s.semesters, eq(s.semesters.id, s.offerings.semesterId))
+    .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+    .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
+    .where(and(eq(s.offerings.tenantId, tenantId), eq(s.semesters.academicYearId, academicYearId), eq(s.disciplines.courseId, courseId)))
+    .orderBy(asc(s.semesters.startsOn), asc(s.disciplines.yearOfStudy), asc(s.disciplines.code), asc(s.classGroups.code));
+}
+
+/** Disciplinas the student has passed, in any época of a published pauta. */
+async function passedDisciplines(tx: Pick<DB, "select">, studentId: string) {
+  const rows = await tx
+    .select({ disciplineId: s.offerings.disciplineId, result: s.grades.result })
+    .from(s.grades)
+    .innerJoin(s.gradeSheets, eq(s.gradeSheets.id, s.grades.gradeSheetId))
+    .innerJoin(s.offerings, eq(s.offerings.id, s.gradeSheets.offeringId))
+    .where(and(eq(s.grades.studentId, studentId), eq(s.gradeSheets.status, "publicada")));
+  return new Set(rows.filter((r) => r.result && isPassing(r.result)).map((r) => r.disciplineId));
+}
+
+type Student = { id: string; courseId: string; classGroupId: string | null; currentYearOfStudy: number };
+
+/**
+ * What the student takes with other turmas this year, and what they may still
+ * take: disciplinas of an earlier year of the course not yet passed, opened
+ * this academic year for another turma, not already taken this year, whose
+ * pauta the docente is still entering.
+ */
+async function owedPicture(tx: Pick<DB, "select">, tenantId: string, st: Student, academicYearId: string) {
+  const all = await courseOfferings(tx, tenantId, st.id, st.courseId, academicYearId);
+  const passed = await passedDisciplines(tx, st.id);
+  const takenThisYear = new Set(all.filter((o) => o.enrolled).map((o) => o.disciplineId));
+  const taking = all.filter((o) => o.enrolled && o.classGroupId !== st.classGroupId);
+  const choices = all.filter(
+    (o) =>
+      o.classGroupId !== st.classGroupId &&
+      o.yearOfStudy < st.currentYearOfStudy &&
+      !passed.has(o.disciplineId) &&
+      !takenThisYear.has(o.disciplineId) &&
+      (o.sheetStatus === "rascunho" || o.sheetStatus === "devolvida"),
+  );
+  return { taking, choices };
+}
+
+/** The student's page: disciplinas taken with other turmas, those that can be added, and the student's clashes. */
+export async function getOwedDisciplines(viewer: Viewer, studentId: string) {
+  assertRegistrar(viewer);
+  const db = await getDb();
+  const [st] = await db
+    .select({ id: s.students.id, courseId: s.students.courseId, classGroupId: s.students.classGroupId, currentYearOfStudy: s.students.currentYearOfStudy })
+    .from(s.students)
+    .where(and(eq(s.students.id, studentId), eq(s.students.tenantId, viewer.tenantId), courseInScope(viewer, s.students.courseId)));
+  if (!st) return null;
+  const ay = await getCurrentAcademicYear(db, viewer.tenantId);
+  const [semester] = await db
+    .select({ id: s.semesters.id })
+    .from(s.semesters)
+    .where(and(eq(s.semesters.tenantId, viewer.tenantId), eq(s.semesters.isCurrent, true)));
+  const clashes = await studentClashes(db, viewer.tenantId, st.id, semester?.id ?? null);
+  if (!ay) return { taking: [], choices: [], clashes };
+  const { taking, choices } = await owedPicture(db, viewer.tenantId, st, ay.id);
+  const busy = await recordsIn(db, st.id, taking.map((o) => o.id));
+  return { taking: taking.map((o) => ({ ...o, hasRecords: busy.has(o.id) })), choices, clashes };
+}
+
+/**
+ * Put the student in a disciplina still owed, with another turma. The student
+ * is told; their lessons and tests from it show in their timetable. Returns
+ * how many of the student's lessons and tests now clash with it (allowed).
+ */
+export async function enrolInOwedDiscipline(viewer: Viewer, studentId: string, offeringId: string) {
+  assertRegistrar(viewer);
+  const db = await getDb();
+  const ay = await getCurrentAcademicYear(db, viewer.tenantId);
+  if (!ay) throw new StudentRecordError("Não há ano lectivo em curso.");
+  const picked = await db.transaction(async (tx) => {
+    const { student, user } = await lockStudent(tx, viewer, studentId);
+    if (student.status !== "matriculado" && student.status !== "inscrito") {
+      throw new StudentRecordError(`A matrícula está ${ENROLLMENT_LABEL[student.status].toLowerCase()}: reactive-a primeiro.`);
+    }
+    const { choices } = await owedPicture(tx, viewer.tenantId, student, ay.id);
+    const offering = choices.find((o) => o.id === offeringId);
+    if (!offering) throw new StudentRecordError("Verifique os dados.", { disciplina: "Escolha uma disciplina da lista." });
+    const added = await tx
+      .insert(s.offeringEnrollments)
+      .values({ tenantId: viewer.tenantId, offeringId: offering.id, studentId: student.id })
+      .onConflictDoNothing()
+      .returning({ offeringId: s.offeringEnrollments.offeringId });
+    if (!added.length) throw new StudentRecordError("O estudante já está inscrito nesta disciplina.");
+    await notifyOutgrownRooms(tx, viewer.tenantId, new Map([[offering.id, 1]]));
+    await recordAudit(
+      {
+        tenantId: viewer.tenantId,
+        actorUserId: viewer.userId,
+        action: "estudante.disciplina_inscrita",
+        entityType: "estudante",
+        entityId: student.id,
+        summary: `Inscreveu ${user.fullName} (${student.studentNumber}) em ${offering.discipline} (${offering.code}), com a turma ${offering.classCode}, ${offering.semester}`,
+        metadata: { offeringId: offering.id },
+      },
+      tx,
+    );
+    await tx.insert(s.notifications).values({
+      tenantId: viewer.tenantId,
+      userId: user.id,
+      kind: "academico",
+      title: `Inscrito em ${offering.discipline}`,
+      body: `A secretaria inscreveu-o em ${offering.discipline}, com a turma ${offering.classCode} (${offering.semester}). As aulas e as provas já estão no seu horário.`,
+      href: "/estudante/horario",
+    });
+    return offering;
+  });
+  const [semester] = await db
+    .select({ id: s.semesters.id })
+    .from(s.semesters)
+    .where(and(eq(s.semesters.tenantId, viewer.tenantId), eq(s.semesters.isCurrent, true)));
+  const clashes = await studentClashes(db, viewer.tenantId, studentId, semester?.id ?? null);
+  const involves = (pair: { offeringId: string }[]) => pair.some((x) => x.offeringId === picked.id);
+  return {
+    discipline: picked.discipline,
+    lessonClashes: clashes.lessons.filter(involves).length,
+    examClashes: clashes.exams.filter(involves).length,
+  };
+}
+
+/** Take the student out of a disciplina taken with another turma, while it holds no grades or attendance for them. */
+export async function leaveOwedDiscipline(viewer: Viewer, studentId: string, offeringId: string) {
+  assertRegistrar(viewer);
+  const db = await getDb();
+  const ay = await getCurrentAcademicYear(db, viewer.tenantId);
+  if (!ay) throw new StudentRecordError("Não há ano lectivo em curso.");
+  return db.transaction(async (tx) => {
+    const { student, user } = await lockStudent(tx, viewer, studentId);
+    const { taking } = await owedPicture(tx, viewer.tenantId, student, ay.id);
+    const offering = taking.find((o) => o.id === offeringId);
+    if (!offering) throw new StudentRecordError("O estudante não está inscrito nessa disciplina noutra turma.");
+    if ((await recordsIn(tx, student.id, [offering.id])).size) {
+      throw new StudentRecordError(`O estudante já tem notas ou presenças em ${offering.discipline}: não pode sair da disciplina.`);
+    }
+    await tx.delete(s.offeringEnrollments).where(and(eq(s.offeringEnrollments.studentId, student.id), eq(s.offeringEnrollments.offeringId, offering.id)));
+    await recordAudit(
+      {
+        tenantId: viewer.tenantId,
+        actorUserId: viewer.userId,
+        action: "estudante.disciplina_retirada",
+        entityType: "estudante",
+        entityId: student.id,
+        summary: `Retirou ${user.fullName} (${student.studentNumber}) de ${offering.discipline} (${offering.code}), turma ${offering.classCode}`,
+        metadata: { offeringId: offering.id },
+      },
+      tx,
+    );
+    await tx.insert(s.notifications).values({
+      tenantId: viewer.tenantId,
+      userId: user.id,
+      kind: "academico",
+      title: `Saiu de ${offering.discipline}`,
+      body: `A secretaria retirou a sua inscrição em ${offering.discipline} com a turma ${offering.classCode}. As aulas e as provas saíram do seu horário.`,
+      href: "/estudante/horario",
+    });
+    return offering.discipline;
   });
 }

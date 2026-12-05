@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { ALL_PORTALS, revalidatePortals } from "@/lib/revalidate";
 import { requirePermission } from "@/lib/auth";
+import { MAX_BANK_ACCOUNTS } from "@/lib/bank";
 import {
   AdminError,
   changeRole,
@@ -157,6 +158,12 @@ export async function saveInstitutionAction(_: FormState, form: FormData): Promi
         editDays: Number(str(form, "attendanceEditDays") || "NaN"),
       },
       studentsPerInvigilator: Number(str(form, "studentsPerInvigilator") || "NaN"),
+      maxOwedToProgress: Number(str(form, "maxOwedToProgress") || "NaN"),
+      bankAccounts: Array.from({ length: MAX_BANK_ACCOUNTS }, (_, i) => ({
+        bank: str(form, `bank_${i}`),
+        iban: str(form, `iban_${i}`),
+        holder: str(form, `holder_${i}`),
+      })),
     });
   }, "Definições guardadas.");
   if (result.ok && changed.length === 0) return { ok: "Nada a alterar.", at: Date.now() };

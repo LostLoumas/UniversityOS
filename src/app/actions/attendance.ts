@@ -13,6 +13,7 @@ import {
   saveRollCall,
   updateDraftLesson,
 } from "@/lib/dal/attendance";
+import { grantExamAdmission, revokeExamAdmission } from "@/lib/dal/exam-admissions";
 import type { FormState } from "@/lib/form-state";
 
 const str = (form: FormData, k: string) => String(form.get(k) ?? "").trim();
@@ -144,4 +145,29 @@ export async function reviewJustificationAction(justificationId: string, _: Form
   refresh();
   // The request leaves the list it was in: say so at the top of the page.
   redirect(`/academico/presencas/justificacoes?decidido=${decision}`);
+}
+
+/** The Secretaria admits a student to a disciplina's exam despite the absences. */
+export async function grantExamAdmissionAction(_: FormState, form: FormData): Promise<FormState> {
+  const viewer = await requirePermission("presencas.gerir");
+  const [offeringId = "", studentId = ""] = str(form, "candidate").split(":");
+  try {
+    await grantExamAdmission(viewer, offeringId, studentId, str(form, "reason"));
+  } catch (e) {
+    return fail(e);
+  }
+  refresh();
+  redirect("/academico/presencas/admissoes?feito=admitido");
+}
+
+/** The Secretaria takes an admission back. */
+export async function revokeExamAdmissionAction(admissionId: string, _: FormState, form: FormData): Promise<FormState> {
+  const viewer = await requirePermission("presencas.gerir");
+  try {
+    await revokeExamAdmission(viewer, admissionId, str(form, "reason"));
+  } catch (e) {
+    return fail(e);
+  }
+  refresh();
+  redirect("/academico/presencas/admissoes?feito=revogado");
 }

@@ -8,7 +8,7 @@ import { ActionForm } from "@/components/action-form";
 import { Card, CardHeader, EmptyState, PageHeader, Pill } from "@/components/ui";
 import { CountsLine, MarkPill, RateBar, RateFigure, StandingPill } from "@/components/attendance-parts";
 import { weekdayName } from "@/components/attendance-tables";
-import { hhmm, JUSTIFICATION_LABEL } from "@/lib/attendance";
+import { allowanceText, hhmm, JUSTIFICATION_LABEL } from "@/lib/attendance";
 import { formatDate, formatDateTime } from "@/lib/locale";
 
 export const metadata = { title: "Presenças por disciplina" };
@@ -18,7 +18,7 @@ export default async function MyOfferingAttendancePage({ params }: PageProps<"/e
   const { offeringId } = await params;
   const data = await getMyOfferingAttendance(viewer, offeringId);
   if (!data) notFound();
-  const { offering: o, policy, summary, lessons } = data;
+  const { offering: o, policy, summary, lessons, admitted, allowance } = data;
 
   return (
     <>
@@ -37,7 +37,10 @@ export default async function MyOfferingAttendancePage({ params }: PageProps<"/e
             <p className="eyebrow">Assiduidade</p>
             <RateFigure rate={summary.rate} standing={summary.standing} className="mt-1 block font-display text-[44px] leading-none font-normal" />
           </div>
-          <StandingPill standing={summary.standing} lessons={summary.total} />
+          <span className="flex flex-wrap gap-1.5">
+            <StandingPill standing={summary.standing} lessons={summary.total} />
+            {admitted && <Pill t="rio">Admitido ao exame</Pill>}
+          </span>
         </div>
         <div className="mt-4">
           <RateBar rate={summary.rate} minPercent={policy.minPercent} warningPercent={policy.warningPercent} />
@@ -48,6 +51,26 @@ export default async function MyOfferingAttendancePage({ params }: PageProps<"/e
           {summary.effectiveAbsences === 1 ? "aula" : "aulas"}
           {policy.latesPerAbsence > 0 && summary.atraso >= policy.latesPerAbsence && <> (incluindo {Math.floor(summary.atraso / policy.latesPerAbsence)} por atrasos)</>}.
         </p>
+        {allowance && (
+          <div
+            className={`mt-3 rounded-xl px-3 py-2.5 text-[13px] ${
+              allowance.left < 0 ? "bg-fail-soft text-fail" : allowance.left <= 1 ? "bg-warn-soft text-warn" : "bg-canvas text-ink-2"
+            }`}
+          >
+            <p className="font-semibold">{allowanceText(allowance, summary.standing)}</p>
+            <p className="mt-0.5">
+              Até {formatDate(allowance.until)} há {allowance.planned} {allowance.planned === 1 ? "aula prevista" : "aulas previstas"}: {allowance.held} já dadas e{" "}
+              {allowance.ahead} pelo horário. Para chegar aos {policy.minPercent}%, pode ter até {allowance.maxAbsences}{" "}
+              {allowance.maxAbsences === 1 ? "falta" : "faltas"} no total; tem {summary.effectiveAbsences}.
+              {policy.latesPerAbsence > 0 && ` Cada ${policy.latesPerAbsence} atrasos contam como uma falta.`} Já não contam os feriados, as pausas e as aulas canceladas que estão marcados.
+            </p>
+          </div>
+        )}
+        {admitted && (
+          <p className="mt-2 rounded-xl bg-rio-soft px-3 py-2 text-[13px] text-rio-deep">
+            A Secretaria admitiu-o ao exame desta disciplina, apesar das faltas. Continue a ir às aulas.
+          </p>
+        )}
       </Card>
 
       <Card>

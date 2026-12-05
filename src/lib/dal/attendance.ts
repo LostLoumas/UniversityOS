@@ -12,6 +12,9 @@ import {
   hhmm,
   isoWeekday,
   lecturerMayEdit,
+  lessonsAhead,
+  absenceAllowance,
+  allowanceText,
   NO_ATTENDANCE,
   parseTime,
   summarise,
@@ -23,6 +26,7 @@ import {
 } from "@/lib/attendance";
 import { fold, formatDate, parseDateDMY, todayInLuanda } from "@/lib/locale";
 import { can, canAny } from "@/lib/permissions";
+import { breakOn, breaksBetween, calendarGaps } from "./calendar";
 import { courseInScope, isCourseInScope } from "./scope";
 
 /**
@@ -160,21 +164,108 @@ async function submittedCounts(db: DB, tenantId: string, offeringIds: string[], 
 }
 
 /**
+ * Timetable lessons still to come per offering, from today to the end of its
+ * semester or the day before its época normal exam, whichever is first.
+ * Lessons already submitted, cancelled lessons and days without lessons are
+ * not counted. An offering without a timetable is left out: there is nothing
+ * to count by.
+ */
+export async function lessonsAheadFor(
+  db: Pick<DB, "select">,
+  tenantId: string,
+  offerings: readonly { offeringId: string; semesterEnd: string }[],
+  today = todayInLuanda(),
+) {
+  const result = new Map<string, { ahead: number; until: string }>();
+  const ids = offerings.map((o) => o.offeringId);
+  if (!ids.length) return result;
+  const slots = await db
+    .select({ offeringId: s.scheduleEntries.offeringId, weekday: s.scheduleEntries.weekday, startsAt: s.scheduleEntries.startsAt })
+    .from(s.scheduleEntries)
+    .where(and(eq(s.scheduleEntries.tenantId, tenantId), inArray(s.scheduleEntries.offeringId, ids)));
+  if (!slots.length) return result;
+  const given = await db
+    .select({ offeringId: s.attendanceSessions.offeringId, date: s.attendanceSessions.sessionDate, startsAt: s.attendanceSessions.startsAt })
+    .from(s.attendanceSessions)
+    .where(
+      and(
+        eq(s.attendanceSessions.tenantId, tenantId),
+        inArray(s.attendanceSessions.offeringId, ids),
+        eq(s.attendanceSessions.status, "submetida"),
+        sql`${s.attendanceSessions.sessionDate} >= ${today}`,
+      ),
+    );
+  const exams = await db
+    .select({
+      offeringId: s.examSessions.offeringId,
+      day: sql<string>`min((${s.examSessions.startsAt} at time zone 'Africa/Luanda')::date)::text`,
+    })
+    .from(s.examSessions)
+    .where(
+      and(
+        eq(s.examSessions.tenantId, tenantId),
+        inArray(s.examSessions.offeringId, ids),
+        eq(s.examSessions.kind, "exame"),
+        eq(s.examSessions.epoch, "normal"),
+      ),
+    )
+    .groupBy(s.examSessions.offeringId);
+  const examDay = new Map(exams.map((e) => [e.offeringId, e.day]));
+  const last = offerings.reduce((m, o) => (o.semesterEnd > m ? o.semesterEnd : m), today);
+  const gaps = await calendarGaps(db, tenantId, [...new Set(slots.map((sl) => sl.offeringId))], today, last);
+  for (const o of offerings) {
+    const mine = slots.filter((sl) => sl.offeringId === o.offeringId);
+    if (!mine.length) continue;
+    const exam = examDay.get(o.offeringId);
+    const until = exam && addDays(exam, -1) < o.semesterEnd ? addDays(exam, -1) : o.semesterEnd;
+    const gap = gaps.get(o.offeringId);
+    const taken = new Set([...given.filter((g) => g.offeringId === o.offeringId).map((g) => `${g.date} ${hhmm(g.startsAt)}`), ...(gap?.cancelled ?? [])]);
+    result.set(o.offeringId, { ahead: lessonsAhead(mine, today, until, taken, gap?.closed), until });
+  }
+  return result;
+}
+
+/**
+ * Students admitted to these offerings' exams despite their absences, by
+ * decision of the Secretaria (see `exam-admissions.ts`). Key: `${offeringId}:${studentId}`.
+ */
+export async function admittedDespiteAbsences(db: Pick<DB, "select">, tenantId: string, offeringIds: string[]) {
+  if (!offeringIds.length) return new Set<string>();
+  const rows = await db
+    .select({ offeringId: s.examAdmissions.offeringId, studentId: s.examAdmissions.studentId })
+    .from(s.examAdmissions)
+    .where(and(eq(s.examAdmissions.tenantId, tenantId), inArray(s.examAdmissions.offeringId, offeringIds), isNull(s.examAdmissions.revokedAt)));
+  return new Set(rows.map((r) => `${r.offeringId}:${r.studentId}`));
+}
+
+/**
  * Students of an offering who have lost the right to sit its exams: below the
  * institution's attendance minimum, counted on submitted lessons only, and
  * only once there are enough lessons for the rate to mean something (the same
- * threshold as the warnings). Used by the pauta workflow.
+ * threshold as the warnings), unless the Secretaria admitted them to the exam
+ * anyway. Used by the pauta workflow.
  */
 export async function absenceExclusions(db: DB, tenantId: string, offeringId: string) {
   const policy = await loadPolicy(db, tenantId);
   const counts = await submittedCounts(db, tenantId, [offeringId]);
+  const admitted = await admittedDespiteAbsences(db, tenantId, [offeringId]);
   const excluded = new Map<string, AttendanceSummary>();
   for (const [key, c] of counts) {
     const summary = summarise(c, policy);
-    if (summary.standing === "limite" && summary.alertsDue) excluded.set(key.slice(offeringId.length + 1), summary);
+    if (summary.standing === "limite" && summary.alertsDue && !admitted.has(key)) excluded.set(key.slice(offeringId.length + 1), summary);
   }
   return excluded;
 }
+
+/** One student's attendance in an offering (submitted lessons only). */
+export async function studentStanding(db: DB, tenantId: string, offeringId: string, studentId: string) {
+  const policy = await loadPolicy(db, tenantId);
+  const counts = await submittedCounts(db, tenantId, [offeringId], [studentId]);
+  return { policy, summary: summarise(counts.get(`${offeringId}:${studentId}`) ?? NO_ATTENDANCE, policy) };
+}
+
+/** The offering as the attendance screens show it, or null (no scope check). */
+export const attendanceOffering = (db: DB, tenantId: string, offeringId: string) => loadOffering(db, tenantId, offeringId);
 
 /* ───────────────────────── Alerts ───────────────────────── */
 
@@ -185,10 +276,12 @@ export async function absenceExclusions(db: DB, tenantId: string, offeringId: st
  */
 export async function refreshAlerts(db: DB, tenantId: string, offeringId: string, policy: AttendancePolicy, studentIds?: string[]) {
   const [off] = await db
-    .select({ discipline: s.disciplines.name })
+    .select({ discipline: s.disciplines.name, semesterEnd: s.semesters.endsOn })
     .from(s.offerings)
     .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+    .innerJoin(s.semesters, eq(s.semesters.id, s.offerings.semesterId))
     .where(eq(s.offerings.id, offeringId));
+  const next = (await lessonsAheadFor(db, tenantId, [{ offeringId, semesterEnd: off.semesterEnd }])).get(offeringId);
   const students = (await enrolledStudents(db, tenantId, offeringId)).filter((st) => !studentIds || studentIds.includes(st.studentId));
   const counts = await submittedCounts(
     db,
@@ -226,6 +319,9 @@ export async function refreshAlerts(db: DB, tenantId: string, offeringId: string
     const levels = new Set(sent.map((a) => a.level));
     if (!levels.size) continue;
     const rate = formatRate(summary.rate);
+    // What is still possible by the end of the semester, when the timetable says how many lessons are left.
+    const allowance = next ? absenceAllowance(summary, next.ahead, policy) : null;
+    const outlook = allowance ? ` ${allowanceText(allowance, summary.standing)}` : "";
     await db.insert(s.notifications).values(
       levels.has("limite")
         ? {
@@ -233,7 +329,7 @@ export async function refreshAlerts(db: DB, tenantId: string, offeringId: string
             userId: st.userId,
             kind: "presencas" as const,
             title: `Presenças abaixo do mínimo em ${off.discipline}`,
-            body: `A sua assiduidade está em ${rate}, abaixo dos ${policy.minPercent}% exigidos para ir a exame. Se tem faltas por justificar, peça a justificação no portal; fale com o docente ou a Secretaria.`,
+            body: `A sua assiduidade está em ${rate}, abaixo dos ${policy.minPercent}% exigidos para ir a exame.${outlook} Se tem faltas por justificar, peça a justificação no portal; fale com o docente ou a Secretaria.`,
             href: `/estudante/presencas/${offeringId}`,
           }
         : {
@@ -241,7 +337,7 @@ export async function refreshAlerts(db: DB, tenantId: string, offeringId: string
             userId: st.userId,
             kind: "presencas" as const,
             title: `Atenção às presenças em ${off.discipline}`,
-            body: `A sua assiduidade está em ${rate}. O mínimo é ${policy.minPercent}%; abaixo disso perde o direito a exame.`,
+            body: `A sua assiduidade está em ${rate}. O mínimo é ${policy.minPercent}%; abaixo disso perde o direito a exame.${outlook}`,
             href: `/estudante/presencas/${offeringId}`,
           },
     );
@@ -346,12 +442,17 @@ export async function getOfferingAttendance(viewer: Viewer, offeringId: string) 
 
   const students = await enrolledStudents(db, viewer.tenantId, offeringId);
   const counts = await submittedCounts(db, viewer.tenantId, [offeringId]);
-  const roster = students.map((st) => ({
-    studentId: st.studentId,
-    studentNumber: st.studentNumber,
-    fullName: st.fullName,
-    summary: summarise(counts.get(`${offeringId}:${st.studentId}`) ?? NO_ATTENDANCE, policy),
-  }));
+  const next = (await lessonsAheadFor(db, viewer.tenantId, [{ offeringId, semesterEnd: off.semesterEnd }])).get(offeringId) ?? null;
+  const roster = students.map((st) => {
+    const summary = summarise(counts.get(`${offeringId}:${st.studentId}`) ?? NO_ATTENDANCE, policy);
+    return {
+      studentId: st.studentId,
+      studentNumber: st.studentNumber,
+      fullName: st.fullName,
+      summary,
+      allowance: next ? absenceAllowance(summary, next.ahead, policy) : null,
+    };
+  });
 
   const slots = await db
     .select({
@@ -367,16 +468,18 @@ export async function getOfferingAttendance(viewer: Viewer, offeringId: string) 
     .where(and(eq(s.scheduleEntries.tenantId, viewer.tenantId), eq(s.scheduleEntries.offeringId, offeringId)))
     .orderBy(asc(s.scheduleEntries.weekday), asc(s.scheduleEntries.startsAt));
 
-  // Timetabled lessons of the last two weeks that have no roll call yet.
+  // Timetabled lessons of the last two weeks that have no roll call yet,
+  // except those cancelled and days without lessons.
   const today = todayInLuanda();
-  const taken = new Set(sessions.map((x) => `${x.sessionDate} ${hhmm(x.startsAt)}`));
-  const missing: { date: string; startsAt: string; endsAt: string; kind: "teorica" | "pratica" }[] = [];
+  const gap = (await calendarGaps(db, viewer.tenantId, [offeringId], addDays(today, -13), today)).get(offeringId);
+  const taken = new Set([...sessions.map((x) => `${x.sessionDate} ${hhmm(x.startsAt)}`), ...(gap?.cancelled ?? [])]);
+  const missing: { slotId: string; date: string; startsAt: string; endsAt: string; kind: "teorica" | "pratica" }[] = [];
   for (let back = 0; back < 14 && missing.length < 4; back++) {
     const date = addDays(today, -back);
-    if (date < off.semesterStart || date > off.semesterEnd) continue;
+    if (date < off.semesterStart || date > off.semesterEnd || gap?.closed.has(date)) continue;
     for (const slot of slots.filter((sl) => sl.weekday === isoWeekday(date))) {
       if (!taken.has(`${date} ${hhmm(slot.startsAt)}`)) {
-        missing.push({ date, startsAt: hhmm(slot.startsAt), endsAt: hhmm(slot.endsAt), kind: slot.kind });
+        missing.push({ slotId: slot.id, date, startsAt: hhmm(slot.startsAt), endsAt: hhmm(slot.endsAt), kind: slot.kind });
       }
     }
   }
@@ -388,6 +491,8 @@ export async function getOfferingAttendance(viewer: Viewer, offeringId: string) 
     // Drafts are the docente's working copies.
     sessions: access === "docente" ? sessions : sessions.filter((x) => x.status === "submetida"),
     roster,
+    /** Timetable lessons still to come, and up to when they are counted; null without a timetable. */
+    ahead: next,
     slots,
     missing: access === "docente" ? missing : [],
     today,
@@ -430,6 +535,20 @@ async function matchSlot(db: DB, tenantId: string, offeringId: string, date: str
   return slots.find((sl) => hhmm(sl.startsAt) <= startsAt && startsAt < hhmm(sl.endsAt)) ?? null;
 }
 
+/** A roll call can't be opened on a day without lessons, nor for a timetable lesson cancelled that day. */
+async function assertLessonDay(db: DB, tenantId: string, off: Offering, date: string, slot: { id: string } | null) {
+  const closed = breakOn(await breaksBetween(db, tenantId, date, date), off.facultyId, date);
+  if (closed) throw new AttendanceError(`${formatDate(date)} não tem aulas (${closed.label}). Se houve aula, peça à Secretaria que corrija o calendário.`);
+  if (!slot) return;
+  const [cancelled] = await db
+    .select({ reason: s.lessonCancellations.reason })
+    .from(s.lessonCancellations)
+    .where(and(eq(s.lessonCancellations.scheduleEntryId, slot.id), eq(s.lessonCancellations.onDate, date)));
+  if (cancelled) {
+    throw new AttendanceError(`A aula de ${formatDate(date)} está cancelada (${cancelled.reason}). Se afinal houve aula, retire o cancelamento no Horário primeiro.`);
+  }
+}
+
 function duplicateLesson(date: string, startsAt: string) {
   return new AttendanceError(
     `Já existe a aula de ${formatDate(date)} às ${startsAt} (ou outra no mesmo horário desse dia). Abra-a na lista de aulas para continuar.`,
@@ -446,6 +565,7 @@ export async function createLesson(viewer: Viewer, offeringId: string, input: Le
   }
   const lesson = parseLesson(input, off, todayInLuanda());
   const slot = await matchSlot(db, viewer.tenantId, offeringId, lesson.date, lesson.startsAt);
+  await assertLessonDay(db, viewer.tenantId, off, lesson.date, slot);
   try {
     return await db.transaction(async (tx) => {
       const [row] = await tx
@@ -833,6 +953,7 @@ export async function updateDraftLesson(viewer: Viewer, sessionId: string, versi
   }
   const lesson = parseLesson(input, off, todayInLuanda());
   const slot = await matchSlot(db, viewer.tenantId, off.offeringId, lesson.date, lesson.startsAt);
+  await assertLessonDay(db, viewer.tenantId, off, lesson.date, slot);
   try {
     await db.transaction(async (tx) => {
       const [row] = await tx.select().from(s.attendanceSessions).where(eq(s.attendanceSessions.id, sessionId)).for("update");
@@ -919,6 +1040,7 @@ export async function getMyAttendance(viewer: Viewer) {
       discipline: s.disciplines.name,
       code: s.disciplines.code,
       semester: s.semesters.label,
+      semesterEnd: s.semesters.endsOn,
     })
     .from(s.offeringEnrollments)
     .innerJoin(s.offerings, eq(s.offerings.id, s.offeringEnrollments.offeringId))
@@ -938,10 +1060,23 @@ export async function getMyAttendance(viewer: Viewer) {
     offerings.map((o) => o.offeringId),
     [me.studentId],
   );
-  const rows = offerings.map((o) => ({
-    ...o,
-    summary: summarise(counts.get(`${o.offeringId}:${me.studentId}`) ?? NO_ATTENDANCE, policy),
-  }));
+  const admitted = await admittedDespiteAbsences(
+    db,
+    viewer.tenantId,
+    offerings.map((o) => o.offeringId),
+  );
+  const ahead = await lessonsAheadFor(db, viewer.tenantId, offerings);
+  const rows = offerings.map((o) => {
+    const summary = summarise(counts.get(`${o.offeringId}:${me.studentId}`) ?? NO_ATTENDANCE, policy);
+    const next = ahead.get(o.offeringId);
+    return {
+      ...o,
+      summary,
+      admitted: admitted.has(`${o.offeringId}:${me.studentId}`),
+      // How many more lessons may be missed by the end; null without a timetable.
+      allowance: next ? { ...absenceAllowance(summary, next.ahead, policy), until: next.until } : null,
+    };
+  });
   const [{ pending }] = await db
     .select({ pending: sql<number>`count(*)::int` })
     .from(s.absenceJustifications)
@@ -1027,10 +1162,15 @@ export async function getMyOfferingAttendance(viewer: Viewer, offeringId: string
   for (const r of requests) if (!latest.has(r.recordId)) latest.set(r.recordId, r);
 
   const counts = await submittedCounts(db, viewer.tenantId, [offeringId], [me.studentId]);
+  const admitted = await admittedDespiteAbsences(db, viewer.tenantId, [offeringId]);
+  const summary = summarise(counts.get(`${offeringId}:${me.studentId}`) ?? NO_ATTENDANCE, policy);
+  const next = (await lessonsAheadFor(db, viewer.tenantId, [{ offeringId, semesterEnd: off.semesterEnd }])).get(offeringId);
   return {
     offering: { discipline: off.discipline, code: off.code, classCode: off.classCode, semester: off.semester, lecturerName: off.lecturerName },
     policy,
-    summary: summarise(counts.get(`${offeringId}:${me.studentId}`) ?? NO_ATTENDANCE, policy),
+    summary,
+    allowance: next ? { ...absenceAllowance(summary, next.ahead, policy), until: next.until } : null,
+    admitted: admitted.has(`${offeringId}:${me.studentId}`),
     lessons: lessons.map((l) => {
       const request = l.recordId ? (latest.get(l.recordId) ?? null) : null;
       return {
@@ -1306,6 +1446,7 @@ export async function getAttendanceOverview(viewer: Viewer, filters: OverviewFil
       faculty: s.faculties.name,
       lecturerName: s.users.fullName,
       semester: s.semesters.label,
+      semesterEnd: s.semesters.endsOn,
     })
     .from(s.offerings)
     .innerJoin(s.semesters, eq(s.semesters.id, s.offerings.semesterId))
@@ -1364,6 +1505,8 @@ export async function getAttendanceOverview(viewer: Viewer, filters: OverviewFil
         .where(and(eq(s.offeringEnrollments.tenantId, viewer.tenantId), inArray(s.offeringEnrollments.offeringId, ids)))
     : [];
   const counts = await submittedCounts(db, viewer.tenantId, ids);
+  const admitted = await admittedDespiteAbsences(db, viewer.tenantId, ids);
+  const ahead = await lessonsAheadFor(db, viewer.tenantId, chosen);
   const lessons = ids.length
     ? await db
         .select({
@@ -1389,6 +1532,8 @@ export async function getAttendanceOverview(viewer: Viewer, filters: OverviewFil
 
   const all = enrolments.map((e) => {
     const o = offeringBy.get(e.offeringId)!;
+    const summary = summarise(counts.get(`${e.offeringId}:${e.studentId}`) ?? NO_ATTENDANCE, policy);
+    const next = ahead.get(e.offeringId);
     return {
       ...e,
       discipline: o.discipline,
@@ -1396,7 +1541,11 @@ export async function getAttendanceOverview(viewer: Viewer, filters: OverviewFil
       classCode: o.classCode,
       course: o.course,
       lecturerName: o.lecturerName,
-      summary: summarise(counts.get(`${e.offeringId}:${e.studentId}`) ?? NO_ATTENDANCE, policy),
+      summary,
+      // How many more lessons may be missed by the end; null without a timetable.
+      allowance: next ? { ...absenceAllowance(summary, next.ahead, policy), until: next.until } : null,
+      // Admitted to the exam by the Secretaria despite the absences.
+      admitted: admitted.has(`${e.offeringId}:${e.studentId}`),
     };
   });
 

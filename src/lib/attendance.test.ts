@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  absenceAllowance,
+  allowanceText,
   attendancePolicy,
   countMarks,
   DEFAULT_ATTENDANCE_POLICY,
   formatRate,
   isoWeekday,
   lecturerMayEdit,
+  lessonsAhead,
   parseTime,
   summarise,
   summariseOverall,
@@ -100,5 +103,48 @@ describe("lesson times and dates", () => {
   it("knows the weekday of a date", () => {
     expect(isoWeekday("2026-12-01")).toBe(2); // terça-feira
     expect(isoWeekday("2026-12-06")).toBe(7); // domingo
+  });
+});
+
+describe("lessons left before exclusion", () => {
+  const policy = { minPercent: 75, warningPercent: 85, latesPerAbsence: 3, editDays: 7 };
+  const counts = (presente: number, falta: number, atraso = 0, justificada = 0) => ({ presente, falta, atraso, justificada });
+
+  it("counts every weekly slot from today to the last day, except lessons already given", () => {
+    const slots = [
+      { weekday: 1, startsAt: "08:00:00" },
+      { weekday: 3, startsAt: "10:00" },
+    ];
+    // Monday 02/11/2026 to Tuesday 17/11/2026: three Mondays, two Wednesdays.
+    expect(lessonsAhead(slots, "2026-11-02", "2026-11-17")).toBe(5);
+    expect(lessonsAhead(slots, "2026-11-02", "2026-11-17", new Set(["2026-11-04 10:00"]))).toBe(4);
+    // Days without lessons drop every lesson on them: Monday 02/11 and Wednesday 11/11.
+    expect(lessonsAhead(slots, "2026-11-02", "2026-11-17", new Set(), new Set(["2026-11-02", "2026-11-11"]))).toBe(3);
+    expect(lessonsAhead(slots, "2026-11-18", "2026-11-17")).toBe(0);
+    expect(lessonsAhead([], "2026-11-02", "2026-12-31")).toBe(0);
+  });
+
+  it("allows the absences that keep the student at the minimum over the planned lessons", () => {
+    const a = absenceAllowance(summarise(counts(7, 1), policy), 12, policy);
+    expect(a).toEqual({ held: 8, ahead: 12, planned: 20, maxAbsences: 5, left: 4 });
+    // At the edge: 5 absences in 20 lessons is 75 %, still fine; a 6th is below.
+    expect(summarise(counts(15, 5), policy).standing).not.toBe("limite");
+    expect(summarise(counts(14, 6), policy).standing).toBe("limite");
+    // Late arrivals add up; justified absences never count.
+    expect(absenceAllowance(summarise(counts(5, 1, 3, 2), policy), 9, policy).left).toBe(5 - 2);
+    // Too many already: out of reach, whatever happens next.
+    expect(absenceAllowance(summarise(counts(2, 6), policy), 10, policy).left).toBe(4 - 6);
+  });
+
+  it("says it to the student in words", () => {
+    const of = (left: number) => ({ held: 0, ahead: 0, planned: 0, maxAbsences: 0, left });
+    expect(allowanceText(of(3))).toBe("Pode faltar a mais 3 aulas.");
+    expect(allowanceText(of(1))).toBe("Pode faltar a mais 1 aula.");
+    expect(allowanceText(of(0))).toBe("Não pode faltar a mais nenhuma aula.");
+    expect(allowanceText(of(-2))).toMatch(/já não chega ao mínimo/);
+    expect(allowanceText(null)).toBeNull();
+    // Below the minimum now: said as what it takes to get back.
+    expect(allowanceText(of(2), "limite")).toBe("Recupera o mínimo se não faltar a mais de 2 aulas.");
+    expect(allowanceText(of(0), "limite")).toBe("Recupera o mínimo se não faltar a mais nenhuma aula.");
   });
 });

@@ -8,6 +8,7 @@ import * as s from "./schema";
 import { hashPassword } from "@/lib/password";
 import { formatReceiptNumber } from "@/lib/finance";
 import { computeOutcome, DEFAULT_RULES } from "@/lib/grading";
+import { DEFAULT_DOCUMENT_TYPES } from "@/lib/documents";
 import { DEMO_ACCOUNTS, DEMO_PASSWORD } from "./demo-accounts";
 export { DEMO_ACCOUNTS, DEMO_PASSWORD };
 
@@ -109,6 +110,11 @@ export async function seed(db: DB) {
         attendanceWarningPercent: 85,
         attendanceLatesPerAbsence: 3,
         attendanceEditDays: 7,
+        // A made-up bank (code 9999, which no Angolan bank uses); the IBANs pass the mod-97 check.
+        bankAccounts: [
+          { bank: "Banco Exemplo", iban: "AO06999900010001234567861", holder: "Universidade Palanca" },
+          { bank: "Banco Exemplo", iban: "AO06999900020007654321077", holder: "Universidade Palanca · Propinas" },
+        ],
       },
       province: "Luanda",
       municipality: "Talatona",
@@ -116,6 +122,26 @@ export async function seed(db: DB) {
     })
     .returning();
   const tenantId = inst.id;
+
+  // The documents students may ask for. Emolumentos, in cêntimos: declarations 1 500 Kz, the certificate 5 000 Kz.
+  const DEMO_FEES: Record<string, number> = { declaracao_matricula: 150_000, declaracao_frequencia: 150_000, certificado_notas: 500_000 };
+  await db.insert(s.documentTypes).values([
+    ...DEFAULT_DOCUMENT_TYPES.map((d, i) => ({ tenantId, ...d, feeCents: DEMO_FEES[d.code] ?? 0, position: i + 1 })),
+    // One with the university's own text, as an administrator would add it.
+    {
+      tenantId,
+      code: "declaracao_bolsa",
+      label: "Declaração para bolsa de estudo",
+      hint: "Para candidaturas a bolsas: confirma a matrícula e o curso, sem notas.",
+      days: 5,
+      feeCents: 0,
+      model: "texto" as const,
+      body:
+        "Para efeitos de candidatura a bolsa de estudo, declara-se que {nome}, portador(a) do Bilhete de Identidade n.º {bi}, estudante n.º {numero}, está matriculado(a) no {ano} ano do curso de {grau} em {curso}, da {faculdade}, no ano lectivo {ano_lectivo}, em regime {regime}.\n\nA {universidade} não atribui ao(à) estudante qualquer bolsa ou isenção de propinas no presente ano lectivo.",
+      requestable: true,
+      position: DEFAULT_DOCUMENT_TYPES.length + 1,
+    },
+  ]);
 
   const [scheme] = await db
     .insert(s.gradingSchemes)
@@ -515,6 +541,33 @@ export async function seed(db: DB) {
   // Isabel Cassoma helps watch over the first frequência, in the big anfiteatro.
   await db.insert(s.examInvigilators).values({ tenantId, examId: exams[0].id, userId: cassoma.userId, assignedBy: staff[0].id });
 
+  // The year's days without lessons: national holidays and the Christmas
+  // break. Lessons and tests are never on them (the demo's are all earlier).
+  await db.insert(s.teachingBreaks).values(
+    (
+      [
+        ["2026-12-21", "2027-01-01", "Férias de Natal e Ano Novo", "pausa"],
+        ["2026-12-25", "2026-12-25", "Dia de Natal e da Família", "feriado"],
+        ["2027-01-01", "2027-01-01", "Dia do Ano Novo", "feriado"],
+        ["2027-02-04", "2027-02-04", "Dia do Início da Luta Armada de Libertação Nacional", "feriado"],
+        ["2027-02-09", "2027-02-09", "Carnaval", "feriado"],
+        ["2027-03-08", "2027-03-08", "Dia Internacional da Mulher", "feriado"],
+        ["2027-03-23", "2027-03-23", "Dia da Libertação da África Austral", "feriado"],
+        ["2027-03-26", "2027-03-26", "Sexta-feira Santa", "feriado"],
+      ] as const
+    ).map(([startsOn, endsOn, label, kind]) => ({ tenantId, startsOn, endsOn, label, kind, createdBy: staff[0].id })),
+  );
+  // Mateus Kiala won't give Tuesday's Matemática Discreta lesson on 08/12.
+  const discreta = timetable.find((x) => x.offeringId === offeringByCode.get("EI204")!.id && x.weekday === 2)!;
+  await db.insert(s.lessonCancellations).values({
+    tenantId,
+    offeringId: discreta.offeringId,
+    scheduleEntryId: discreta.id,
+    onDate: "2026-12-08",
+    reason: "o docente participa num júri de provas de mestrado",
+    cancelledBy: kiala.userId,
+  });
+
   // Eight weeks of submitted roll calls, one lesson a week per discipline (its
   // first timetable slot). Later lessons are left for the docente to record.
   const attendance: (typeof s.attendanceRecords.$inferInsert)[] = [];
@@ -689,7 +742,14 @@ export async function seed(db: DB) {
       issuedBy: academic.id,
       issuedAt,
       verificationCode: randomBytes(8).toString("hex").toUpperCase(),
-      content: await buildContent(db, tenantId, me.id, "declaracao_matricula", "candidatura a bolsa de estudo do INAGBE", academic.fullName),
+      content: await buildContent(
+        db,
+        tenantId,
+        me.id,
+        { label: "Declaração de matrícula", model: "matricula", body: null },
+        "candidatura a bolsa de estudo do INAGBE",
+        academic.fullName,
+      ),
     },
     {
       tenantId,

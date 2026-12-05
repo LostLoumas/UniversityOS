@@ -112,6 +112,7 @@ export default async function ReviewSheetPage({ params }: PageProps<"/academico/
                       {r.excludedForAbsence && r.attendanceRate !== null && (
                         <span className="block text-[12px] text-fail">{formatRate(r.attendanceRate)} de presenças</span>
                       )}
+                      {r.admittedDespiteAbsences && <span className="block text-[12px] text-rio">Admitido ao exame apesar das faltas</span>}
                     </td>
                     <td className="text-right">
                       <GradeValue value={r.grade?.continuous ?? null} />

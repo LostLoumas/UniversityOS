@@ -32,6 +32,9 @@ export type VerifiedDocument = {
   issuedAt: Date;
   /** First name and initials. */
   holder: string;
+  /** False once the Secretaria annulled it; the reason stays private. */
+  valid: boolean;
+  annulledAt: Date | null;
 };
 
 export type ReceiptCheck =
@@ -85,6 +88,8 @@ export async function checkVerificationCode(input: string, ip: string | null, no
         title: s.academicDocuments.title,
         issuedAt: s.academicDocuments.issuedAt,
         fullName: s.users.fullName,
+        status: s.academicDocuments.status,
+        annulledAt: s.academicDocuments.annulledAt,
       })
       .from(s.academicDocuments)
       .innerJoin(s.institutions, eq(s.institutions.id, s.academicDocuments.tenantId))
@@ -94,13 +99,14 @@ export async function checkVerificationCode(input: string, ip: string | null, no
         and(
           eq(s.academicDocuments.verificationCode, code),
           eq(s.institutions.slug, tenantSlug()),
-          inArray(s.academicDocuments.status, ["disponivel", "levantado"]),
+          inArray(s.academicDocuments.status, ["disponivel", "levantado", "anulado"]),
         ),
       )
       .limit(1);
     if (doc?.issuedAt) {
-      const { fullName, issuedAt, ...rest } = doc;
-      return { result: "document", document: { ...rest, issuedAt, holder: maskHolderName(fullName) } };
+      const { fullName, issuedAt, status, annulledAt, ...rest } = doc;
+      const valid = status !== "anulado";
+      return { result: "document", document: { ...rest, issuedAt, holder: maskHolderName(fullName), valid, annulledAt: valid ? null : annulledAt } };
     }
     await recordFailure(keys, now);
     return { result: "unknown" };

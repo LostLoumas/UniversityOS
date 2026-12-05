@@ -4,9 +4,12 @@ import { saveInstitutionAction } from "@/app/actions/admin";
 import { ActionForm } from "@/components/action-form";
 import { FormField, FormSection } from "@/components/form-field";
 import { PageHeader } from "@/components/ui";
+import { SettingsTabs } from "./tabs";
 import { attendancePolicy } from "@/lib/attendance";
 import { studentsPerInvigilator } from "@/lib/timetable";
+import { maxOwedToProgress } from "@/lib/progression";
 import { PROVINCES } from "@/lib/locale";
+import { bankAccounts, formatIban, MAX_BANK_ACCOUNTS } from "@/lib/bank";
 
 export const metadata = { title: "Definições · Administração" };
 
@@ -27,6 +30,14 @@ const LABELS = {
   attendanceLatesPerAbsence: "Atrasos por falta",
   attendanceEditDays: "Correcção pelo docente",
   studentsPerInvigilator: "Estudantes por vigilante",
+  maxOwedToProgress: "Disciplinas em atraso para transitar",
+  ...Object.fromEntries(
+    Array.from({ length: MAX_BANK_ACCOUNTS }, (_, i) => [
+      [`bank_${i}`, `Conta ${i + 1}: banco`],
+      [`holder_${i}`, `Conta ${i + 1}: titular`],
+      [`iban_${i}`, `Conta ${i + 1}: IBAN`],
+    ]).flat(),
+  ),
 };
 
 const VISIBILITY = [
@@ -39,6 +50,7 @@ export default async function SettingsPage() {
   const viewer = await requirePermission("admin.definicoes");
   const inst = await getInstitution(viewer);
   const attendance = attendancePolicy(inst.settings);
+  const accounts = bankAccounts(inst.settings);
 
   return (
     <>
@@ -47,6 +59,7 @@ export default async function SettingsPage() {
         title="Definições da universidade"
         description="Identificação usada em pautas, recibos e comprovativos, e regras gerais do portal."
       />
+      <SettingsTabs current="geral" />
       <ActionForm action={saveInstitutionAction} submitLabel="Guardar definições" fieldLabels={LABELS} className="card rise" footerClassName="px-5 py-5 md:px-6">
         <FormSection title="Identificação" description="Aparece no cabeçalho de documentos e comprovativos.">
           <FormField label="Nome" className="sm:col-span-2">
@@ -148,6 +161,36 @@ export default async function SettingsPage() {
         </FormSection>
 
         <FormSection
+          title="Pagamentos por transferência"
+          description="As contas da universidade para transferências, depósitos e Multicaixa Express. Os estudantes vêem-nas em Propinas, com a referência a indicar; a Tesouraria vê-as ao registar o pagamento. Sem contas, o portal manda pedir os dados à Tesouraria."
+        >
+          {Array.from({ length: MAX_BANK_ACCOUNTS }, (_, i) => {
+            const a = accounts[i];
+            return (
+              <fieldset key={i} className="grid gap-4 sm:col-span-2 sm:grid-cols-2">
+                <legend className="mb-3 text-[13px] font-semibold text-ink-3 uppercase">Conta {i + 1}</legend>
+                <FormField label="Banco" required={false}>
+                  <input name={`bank_${i}`} className="field" defaultValue={a?.bank ?? ""} placeholder="Nome do banco" />
+                </FormField>
+                <FormField label="Titular" required={false}>
+                  <input name={`holder_${i}`} className="field" defaultValue={a?.holder ?? ""} placeholder={inst.name} />
+                </FormField>
+                <FormField label="IBAN" required={false} hint="AO e 23 algarismos, com ou sem espaços." className="sm:col-span-2">
+                  <input
+                    name={`iban_${i}`}
+                    className="field font-mono tabular"
+                    autoComplete="off"
+                    spellCheck={false}
+                    defaultValue={a ? formatIban(a.iban) : ""}
+                    placeholder="AO06 0000 0000 0000 0000 0000 0"
+                  />
+                </FormField>
+              </fieldset>
+            );
+          })}
+        </FormSection>
+
+        <FormSection
           title="Presenças"
           description="Contam só as aulas submetidas pelo docente. Faltas justificadas nunca contam contra o estudante. O estudante é avisado no portal quando desce abaixo do aviso e do mínimo, a partir da 4.ª aula."
         >
@@ -188,6 +231,19 @@ export default async function SettingsPage() {
             </div>
           </FormField>
         </FormSection>
+
+        <FormSection
+          title="Matrículas"
+          description="Ao renovar as matrículas de uma turma, o portal sugere o ano de cada estudante pelas disciplinas do plano que ainda não fez. A Secretaria confirma cada renovação e pode escolher outro ano."
+        >
+          <FormField label="Disciplinas em atraso para transitar" hint="Com até este número de disciplinas em atraso, o estudante passa ao ano seguinte; com mais, repete. 0 = só transita com tudo aprovado.">
+            <div className="flex items-center gap-2">
+              <input name="maxOwedToProgress" className="field w-24 tabular" inputMode="numeric" defaultValue={maxOwedToProgress(inst.settings)} />
+              <span className="text-[14px] text-ink-2">disciplinas</span>
+            </div>
+          </FormField>
+        </FormSection>
+
       </ActionForm>
     </>
   );
