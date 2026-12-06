@@ -61,6 +61,10 @@ const ACTION_LABEL = {
   validacao: "validou a pauta",
   publicacao: "publicou a pauta",
   devolucao: "devolveu a pauta",
+  transferencia: "mudou de turma",
+  remocao: "retirou da pauta",
+  desistencia: "desistiu do exame",
+  readmissao: "voltou a admitir",
 } as const;
 
 const FIELD_LABEL: Record<string, string> = {
@@ -104,8 +108,32 @@ export function AuditLog({ entries, limit = 40 }: { entries: AuditEntry[]; limit
               }`}
             />
             <p className="text-[14px] text-ink">
-              <b className="font-semibold">{actor}</b> {ACTION_LABEL[e.action]}
-              {e.field && (
+              <b className="font-semibold">{actor}</b>
+              {e.action === "desistencia" && e.newValue === "registada" ? (
+                <>
+                  {" "}
+                  registou a desistência de <span className="font-mono">{e.oldValue}</span>
+                </>
+              ) : e.action === "desistencia" ? (
+                <>
+                  {" "}
+                  (<span className="font-mono">{e.oldValue}</span>) {ACTION_LABEL.desistencia}
+                </>
+              ) : (
+                <> {ACTION_LABEL[e.action]}</>
+              )}
+              {e.action === "remocao" || e.action === "readmissao" ? (
+                <>
+                  {" "}
+                  <span className="font-mono">{e.action === "remocao" ? e.oldValue : e.newValue}</span>
+                </>
+              ) : e.action === "transferencia" ? (
+                <>
+                  {" "}
+                  <span className="font-mono">{student}</span>, com as notas: <span className="font-mono">{e.oldValue}</span> →{" "}
+                  <span className="font-mono font-semibold">{e.newValue}</span>
+                </>
+              ) : e.field && e.action !== "desistencia" && (
                 <>
                   {" "}
                   {FIELD_LABEL[e.field] ?? e.field} de <span className="font-mono">{student}</span>:{" "}

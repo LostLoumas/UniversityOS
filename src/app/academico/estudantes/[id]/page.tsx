@@ -19,7 +19,9 @@ import {
 } from "@/lib/locale";
 import { ACTIVATION_MAX_ATTEMPTS } from "@/lib/registration";
 import { ReissueCode } from "./reissue";
-import { EnrolOwedForm, LeaveOwedForm, PersonalDataForm, RenewForm, StatusForm, TurmaForm } from "./record-forms";
+import { resitFeeExemptionOf } from "@/lib/dal/recurso-fees";
+import { requiredList } from "@/lib/precedences";
+import { EnrolLeftOutForm, EnrolOwedForm, LeaveOwedForm, LeaveWithoutPrecedenceForm, RevokeWaiverForm, WaivePrecedenceForm, PersonalDataForm, RenewForm, ResitExemptionForm, StatusForm, TurmaForm } from "./record-forms";
 
 export const metadata = { title: "Ficha do estudante" };
 
@@ -34,13 +36,19 @@ const DONE: Record<string, string> = {
   "disciplina-inscrita": "Inscrito na disciplina. O estudante foi avisado e já a vê no horário.",
   "disciplina-inscrita-choques": "Inscrito na disciplina e avisado. Atenção: há aulas ou provas à mesma hora no horário dele (ver abaixo).",
   "disciplina-retirada": "Inscrição retirada. O estudante foi avisado.",
+  "sem-precedencia-retirada": "Retirado(a) da disciplina por falta de precedência. O estudante foi avisado do motivo.",
+  "precedencia-dispensada": "Dispensado(a) das precedências da disciplina. O estudante foi avisado com o motivo; já pode ser inscrito(a) nela.",
+  "dispensa-terminada": "Dispensa terminada: as precedências voltam a contar. O estudante foi avisado.",
+  isento: "Isento(a) das taxas de recurso e da época especial. O estudante foi avisado.",
+  "isento-com-taxas": "Isento(a) das taxas de recurso e da época especial; as que tinha por pagar foram anuladas. O estudante foi avisado.",
+  "isencao-terminada": "Isenção terminada: as próximas taxas de exame são cobradas. O estudante foi avisado.",
 };
 
 export default async function StudentRecordPage({ params, searchParams }: PageProps<"/academico/estudantes/[id]">) {
   const viewer = await requirePermission("estudantes.registar");
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
-  const [rec, edit, institution, origin, sp, renewal, owed] = await Promise.all([
+  const [rec, edit, institution, origin, sp, renewal, owed, exemption] = await Promise.all([
     getStudentForSecretaria(viewer, id),
     getStudentEditContext(viewer, id),
     getInstitutionHeader(viewer),
@@ -48,6 +56,7 @@ export default async function StudentRecordPage({ params, searchParams }: PagePr
     searchParams,
     getRenewalSuggestion(viewer, id),
     getOwedDisciplines(viewer, id),
+    resitFeeExemptionOf(viewer, id),
   ]);
   if (!rec || !edit || !owed) notFound();
   const clashCount = owed.clashes.lessons.length + owed.clashes.exams.length;
@@ -125,11 +134,90 @@ export default async function StudentRecordPage({ params, searchParams }: PagePr
                     classGroupId={rec.student.classGroupId}
                     regime={rec.student.regime}
                     yearOfStudy={rec.student.currentYearOfStudy}
+                    recorded={edit.recorded}
                   />
                 </div>
               </details>
             )}
           </Card>
+          {(owed.withoutPrecedence.length > 0 || owed.leftOutOfTurma.length > 0 || owed.waivers.length > 0 || owed.waivable.length > 0) && (
+            <Card className={owed.withoutPrecedence.length > 0 ? "border-warn/30" : ""}>
+              <CardHeader
+                title="Precedências"
+                subtitle="Disciplinas cujas precedências o estudante não fez nem está a fazer. Com um motivo (uma equivalência, uma decisão da direcção), a Secretaria pode dispensá-lo(a) delas: a disciplina pode então ser inscrita e deixa de ser assinalada."
+              />
+              {owed.withoutPrecedence.length > 0 && (
+                <Section title="Inscrito(a) sem as precedências" hint="Decida se continua: se sair antes de ter notas ou presenças, a disciplina sai do horário.">
+                  {owed.withoutPrecedence.map((a) => (
+                    <li key={a.offeringId} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                      <span className="min-w-0">
+                        <span className="block text-[14px] font-medium">
+                          {a.discipline} <span className="font-mono text-[12px] text-ink-3">{a.code}</span>
+                          <span className="text-[12px] font-normal text-ink-3"> · turma {a.classCode}</span>
+                        </span>
+                        <span className="block text-[13px] text-warn">
+                          Falta{a.missing.length === 1 ? " a precedência" : "m as precedências"} {requiredList(a.missing)}
+                        </span>
+                      </span>
+                      {a.hasRecords ? (
+                        <span className="text-[12px] text-ink-3">Já tem notas ou presenças</span>
+                      ) : (
+                        <LeaveWithoutPrecedenceForm studentId={rec.student.id} offeringId={a.offeringId} discipline={a.discipline} />
+                      )}
+                    </li>
+                  ))}
+                </Section>
+              )}
+              {owed.leftOutOfTurma.length > 0 && (
+                <Section title="Da turma, sem inscrição" hint="Disciplinas da turma do estudante em que não ficou inscrito(a), ainda em lançamento.">
+                  {owed.leftOutOfTurma.map((o) => (
+                    <li key={o.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                      <span className="min-w-0">
+                        <span className="block text-[14px] font-medium">
+                          {o.discipline} <span className="font-mono text-[12px] text-ink-3">{o.code}</span>
+                          <span className="text-[12px] font-normal text-ink-3"> · {o.semester}</span>
+                        </span>
+                        {o.missing && (
+                          <span className="block text-[13px] text-warn">
+                            Falta{o.missing.length === 1 ? " a precedência" : "m as precedências"} {requiredList(o.missing)}
+                          </span>
+                        )}
+                      </span>
+                      {!o.missing && active && <EnrolLeftOutForm studentId={rec.student.id} offeringId={o.id} discipline={o.discipline} />}
+                    </li>
+                  ))}
+                </Section>
+              )}
+              {owed.waivers.length > 0 && (
+                <Section title="Dispensas">
+                  {owed.waivers.map((w) => (
+                    <li key={w.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                      <span className="min-w-0">
+                        <span className="block text-[14px] font-medium">
+                          {w.discipline} <span className="font-mono text-[12px] text-ink-3">{w.code}</span>
+                        </span>
+                        <span className="block text-[13px] text-ink-2">Motivo: {w.reason}</span>
+                        <span className="block text-[12px] text-ink-3">
+                          {w.grantedBy} a {formatDateTime(w.grantedAt)}
+                        </span>
+                      </span>
+                      <RevokeWaiverForm studentId={rec.student.id} waiverId={w.id} discipline={w.discipline} />
+                    </li>
+                  ))}
+                </Section>
+              )}
+              {owed.waivable.length > 0 && (
+                <details className="group border-t border-line px-5 py-4">
+                  <summary className="cursor-pointer list-none text-[14px] font-semibold text-rio [&::-webkit-details-marker]:hidden">
+                    Dispensar de precedências
+                  </summary>
+                  <div className="mt-4">
+                    <WaivePrecedenceForm studentId={rec.student.id} waivable={owed.waivable} />
+                  </div>
+                </details>
+              )}
+            </Card>
+          )}
           {(owed.taking.length > 0 || (active && owed.choices.length > 0) || clashCount > 0) && (
             <Card>
               <CardHeader
@@ -268,6 +356,26 @@ export default async function StudentRecordPage({ params, searchParams }: PagePr
               <StatusForm studentId={rec.student.id} status={rec.student.status} />
             </div>
           </Card>
+          <Card className="p-5">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-[15px] font-semibold">Taxas de exame</h2>
+              {exemption ? <Pill t="rio">Isento(a)</Pill> : <Pill t="neutral">Paga</Pill>}
+            </div>
+            {exemption ? (
+              <>
+                <p className="mt-2 text-[13px] text-ink-2">Não paga as taxas de recurso nem da época especial. Motivo: {exemption.reason}</p>
+                <p className="mt-1 text-[12px] text-ink-3">
+                  Desde {formatDateTime(exemption.at)}
+                  {exemption.by && <> por {exemption.by}</>}.
+                </p>
+              </>
+            ) : (
+              <p className="mt-2 text-[13px] text-ink-2">Paga as taxas de recurso e da época especial quando é admitido(a). Um bolseiro, por exemplo, pode ficar isento.</p>
+            )}
+            <div className="mt-4">
+              <ResitExemptionForm studentId={rec.student.id} exempt={Boolean(exemption)} />
+            </div>
+          </Card>
           <p className="no-print px-1 text-[12px] text-ink-3">
             Registado a {formatDateTime(student.registeredAt)}
             {rec.registeredByName && <> por {rec.registeredByName}</>}.
@@ -288,5 +396,20 @@ function Dl({ rows }: { rows: [string, React.ReactNode][] }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+/** A part of a card: a small heading, an optional line, and its rows. */
+function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <section className="border-t border-line">
+      <div className="px-5 pt-3">
+        <h3 className="text-[13px] font-semibold text-ink-2">{title}</h3>
+        {hint && <p className="text-[12px] text-ink-3">{hint}</p>}
+      </div>
+      <ul className="divide-y divide-line" aria-label={title}>
+        {children}
+      </ul>
+    </section>
   );
 }

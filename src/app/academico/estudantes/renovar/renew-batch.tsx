@@ -21,6 +21,8 @@ type Student = {
 type Group = { id: string; code: string; yearOfStudy: number; regime: Regime };
 type Row = { on: boolean; year: number; turma: string };
 
+const credits = (n: number) => `${n} ${n === 1 ? "crédito" : "créditos"}`;
+
 const TONE: Record<Suggestion["kind"], Tone> = { transita: "pass", repete: "warn", conclui: "rio", rever: "neutral" };
 
 /**
@@ -34,8 +36,11 @@ export function RenewBatch({
   durationYears,
   academicYear,
   hasFeePlan,
+  showCredits = false,
 }: {
   students: Student[];
+  /** The university's rule counts credits: each count says how many. */
+  showCredits?: boolean;
   groups: Group[];
   durationYears: number;
   academicYear: string;
@@ -117,8 +122,14 @@ export function RenewBatch({
                     </span>
                   </td>
                   <td className="text-[13px] whitespace-nowrap tabular">
-                    <span className={st.standing.owed ? "font-semibold text-fail" : "text-ink-2"}>{st.standing.owed} em atraso</span>
-                    {st.standing.unpublished > 0 && <span className="block text-ink-3">{st.standing.unpublished} sem nota publicada</span>}
+                    <span className={st.standing.owed ? "font-semibold text-fail" : "text-ink-2"}>
+                      {st.standing.owed} em atraso{showCredits && st.standing.owed > 0 && ` · ${credits(st.standing.owedCredits)}`}
+                    </span>
+                    {st.standing.unpublished > 0 && (
+                      <span className="block text-ink-3">
+                        {st.standing.unpublished} sem nota publicada{showCredits && ` · ${credits(st.standing.unpublishedCredits)}`}
+                      </span>
+                    )}
                   </td>
                   <td className="max-w-[260px]">
                     <Pill t={TONE[st.suggestion.kind]}>{SUGGESTION_LABEL[st.suggestion.kind]}</Pill>

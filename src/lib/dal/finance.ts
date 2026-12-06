@@ -4,7 +4,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { getDb, schema as s, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { recordAudit } from "@/lib/audit";
-import { needsReference } from "@/lib/finance";
+import { needsReference, paidInFullOnly } from "@/lib/finance";
 import { bankAccounts } from "@/lib/bank";
 import { formatKz, todayInLuanda } from "@/lib/locale";
 import { can, canAny, type Permission } from "@/lib/permissions";
@@ -139,6 +139,12 @@ export async function recordPayment(viewer: Viewer, input: PaymentInput, now = n
       const outstanding = invoice.amountCents - (await paidOn(tx, invoice.id));
       if (outstanding <= 0) throw new FinanceError("Esta cobrança já está paga.");
       if (amount > outstanding) throw new FinanceError(`O valor excede o que falta pagar (${formatKz(outstanding)}).`);
+      if (amount < outstanding) {
+        const [institution] = await tx.select({ settings: s.institutions.settings }).from(s.institutions).where(eq(s.institutions.id, viewer.tenantId));
+        if (paidInFullOnly(institution?.settings, invoice.kind)) {
+          throw new FinanceError(`Esta cobrança só se paga por inteiro: registe ${formatKz(outstanding)}.`);
+        }
+      }
 
       if (transactionRef) {
         const [dup] = await tx
@@ -440,14 +446,22 @@ export async function getStudentAccount(viewer: Viewer, studentId: string, now =
     if (payment.status === "valida") paidBy.set(payment.invoiceId, (paidBy.get(payment.invoiceId) ?? 0) + payment.amountCents);
   }
   const today = todayInLuanda(now);
+  const [institution] = await db.select({ settings: s.institutions.settings }).from(s.institutions).where(eq(s.institutions.id, viewer.tenantId));
   const invoices = invoiceRows.map(({ invoice, cancelledByName }) => {
     const paidCents = paidBy.get(invoice.id) ?? 0;
     const cancelled = invoice.status === "anulada";
     const outstanding = cancelled ? 0 : Math.max(invoice.amountCents - paidCents, 0);
-    return { ...invoice, cancelledByName, paidCents, outstanding, overdue: outstanding > 0 && invoice.dueDate < today };
+    return {
+      ...invoice,
+      cancelledByName,
+      paidCents,
+      outstanding,
+      overdue: outstanding > 0 && invoice.dueDate < today,
+      /** Taken only in full (Definições): the payment is what is still owed. */
+      wholeOnly: paidInFullOnly(institution?.settings, invoice.kind),
+    };
   });
   const open = invoices.filter((i) => i.outstanding > 0);
-  const [institution] = await db.select({ settings: s.institutions.settings }).from(s.institutions).where(eq(s.institutions.id, viewer.tenantId));
 
   return {
     student,

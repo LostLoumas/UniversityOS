@@ -13,6 +13,8 @@ export type PlanValues = {
   firstMonth: string;
   instalments: number;
   dueDay: number;
+  recursoFeeCents: number | null;
+  especialFeeCents: number | null;
 };
 
 /** 4850000 → "48 500" (formatted by hand so server and browser render the same). */
@@ -26,10 +28,13 @@ export function FeePlanForm({
   courseId,
   plan,
   monthOptions,
+  resitDefaults,
 }: {
   courseId: string;
   plan: PlanValues | null;
   monthOptions: string[];
+  /** The university's resit fees, used when the course has none of its own. */
+  resitDefaults: { recurso: number; especial: number };
 }) {
   const [state, action, pending] = useActionState<FeePlanState, FormData>(saveFeePlanAction, {});
   const [v, setV] = useState({
@@ -38,7 +43,10 @@ export function FeePlanForm({
     firstMonth: plan?.firstMonth ?? monthOptions[0],
     instalments: String(plan?.instalments ?? 10),
     dueDay: String(plan?.dueDay ?? 10),
+    recursoFee: plan?.recursoFeeCents != null ? kzInput(plan.recursoFeeCents) : "",
+    especialFee: plan?.especialFeeCents != null ? kzInput(plan.especialFeeCents) : "",
   });
+  const general = (cents: number) => `Vazio = a da universidade (${cents ? formatKz(cents) : "sem taxa"}). 0 = sem taxa.`;
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setV((p) => ({ ...p, [k]: e.target.value }));
   const total = parseKz(v.enrollmentFee || "0") + parseKz(v.monthlyFee || "0") * Number(v.instalments);
@@ -66,6 +74,12 @@ export function FeePlanForm({
       </FormField>
       <FormField label="Vence ao dia">
         <input name="dueDay" inputMode="numeric" className="field tabular" value={v.dueDay} onChange={set("dueDay")} />
+      </FormField>
+      <FormField label="Taxa de recurso (Kz)" required={false} hint={general(resitDefaults.recurso)}>
+        <input name="recursoFee" inputMode="decimal" className="field tabular" value={v.recursoFee} onChange={set("recursoFee")} placeholder={kzInput(resitDefaults.recurso)} />
+      </FormField>
+      <FormField label="Taxa da época especial (Kz)" required={false} hint={general(resitDefaults.especial)}>
+        <input name="especialFee" inputMode="decimal" className="field tabular" value={v.especialFee} onChange={set("especialFee")} placeholder={kzInput(resitDefaults.especial)} />
       </FormField>
       <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-2 lg:col-span-5">
         <p className="text-[13px] text-ink-3">

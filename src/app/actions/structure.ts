@@ -18,14 +18,15 @@ import {
   StructureError,
   type RemovableKind,
 } from "@/lib/dal/structure";
+import { PrecedenceError, setPrecedences } from "@/lib/dal/precedences";
 import type { FormState } from "@/lib/form-state";
 
 const str = (form: FormData, k: string) => String(form.get(k) ?? "");
 const num = (form: FormData, k: string) => Number(str(form, k));
 const optId = (form: FormData) => str(form, "id") || undefined;
 
-async function run(fn: () => Promise<unknown>, ok: string | ((r: unknown) => string)): Promise<FormState> {
-  let result: unknown;
+async function run<T>(fn: () => Promise<T>, ok: string | ((r: T) => string)): Promise<FormState> {
+  let result: T;
   try {
     result = await fn();
   } catch (e) {
@@ -88,6 +89,21 @@ export async function saveDisciplineAction(_: FormState, form: FormData): Promis
   );
 }
 
+/** What a disciplina requires: the boxes ticked among the plan's earlier disciplinas. */
+export async function setPrecedencesAction(disciplineId: string, _: FormState, form: FormData): Promise<FormState> {
+  const v = await viewer();
+  let result: Awaited<ReturnType<typeof setPrecedences>>;
+  try {
+    result = await setPrecedences(v, disciplineId, form.getAll("requer").map(String));
+  } catch (e) {
+    if (e instanceof PrecedenceError) return { error: e.message, at: Date.now() };
+    throw e;
+  }
+  if (!result.changed) return { ok: "Nada mudou.", at: Date.now() };
+  revalidatePortals(ALL_PORTALS);
+  return { ok: "Precedências guardadas. Valem para as próximas inscrições; quem já está inscrito não sai.", at: Date.now() };
+}
+
 export async function createYearAction(_: FormState, form: FormData): Promise<FormState> {
   const v = await viewer();
   return run(() => createAcademicYear(v, { startsOn: str(form, "startsOn"), endsOn: str(form, "endsOn") }), "Ano lectivo criado.");
@@ -135,7 +151,14 @@ export async function generateOfferingsAction(classGroupId: string, _: FormState
   const v = await viewer();
   return run(
     () => generateOfferings(v, classGroupId),
-    (n) => (n === 0 ? "Todas as disciplinas do plano já estão abertas." : `${n} disciplinas abertas, com pauta e estudantes inscritos.`),
+    ({ opened, leftOut }) =>
+      opened === 0
+        ? "Todas as disciplinas do plano já estão abertas."
+        : `${opened === 1 ? "1 disciplina aberta" : `${opened} disciplinas abertas`}, com pauta e estudantes inscritos.${
+            leftOut.length
+              ? ` Sem as precedências, não foram inscritos: ${leftOut.map((l) => `em ${l.discipline}, ${l.students.join(", ")}`).join("; ")}.`
+              : ""
+          }`,
   );
 }
 

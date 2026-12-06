@@ -3,7 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { recordPayment, reversePayment } from "./finance";
-import { treasuryReport, type ReportLine } from "./treasury-reports";
+import { aYearEarlier, treasuryReport, type ReportLine } from "./treasury-reports";
 
 /**
  * Tesouraria reports on the seeded demo university, 4 December 2026, year
@@ -46,7 +46,7 @@ describe("Tesouraria reports", () => {
     const t = r.total!;
     expect(t.chargedCents).toBeGreaterThan(0);
     expect(t.chargedCents).toBe(t.paidCents + t.owedCents);
-    for (const view of [r.months, r.byCourse, r.byKind] as ReportLine[][]) {
+    for (const view of [r.months, r.byCourse, r.byTurma, r.byKind] as ReportLine[][]) {
       expect(sum(view, (x) => x.chargedCents)).toBe(t.chargedCents);
       expect(sum(view, (x) => x.owedCents)).toBe(t.owedCents);
       expect(sum(view, (x) => x.overdueCents)).toBe(t.overdueCents);
@@ -120,5 +120,102 @@ describe("Tesouraria reports", () => {
     const scoped = await treasuryReport({ ...head, scopeFacultyId: faculty.id }, {}, NOW);
     expect(scoped.courses).toEqual([]);
     expect(scoped.total).toBeNull();
+  });
+
+  it("split by turma: the one a student is in that year, else where they took most disciplinas, else none", async () => {
+    const db = await getDb();
+    const r = await treasuryReport(head, {}, NOW);
+    const turmaOf = (rows: typeof r.byTurma, code: string | null) => rows.find((t) => t.code === code);
+    // This year the demo student is in EI2-M1.
+    const ei2 = turmaOf(r.byTurma, "EI2-M1")!;
+    expect(ei2).toMatchObject({ course: "Engenharia Informática", yearOfStudy: 2 });
+    expect(ei2.students).toBeGreaterThan(0);
+    expect(sum(r.byTurma, (t) => t.students)).toBe(r.total!.students);
+    // Last year she was in EI1-M1: taken from the disciplinas she took then.
+    const [prev] = await db.select({ id: schema.academicYears.id }).from(schema.academicYears).where(eq(schema.academicYears.label, "2025/2026"));
+    const last = await treasuryReport(head, { academicYearId: prev.id }, NOW);
+    expect(last.byTurma.map((t) => t.code)).toContain("EI1-M1");
+    // A student with no turma and no disciplinas that year is "Sem turma", listed last.
+    const [orphan] = await db
+      .select({ id: schema.students.id })
+      .from(schema.students)
+      .where(and(eq(schema.students.tenantId, head.tenantId), sql`${schema.students.id} <> ${student.id}`))
+      .limit(1);
+    const [lone] = await db
+      .insert(schema.invoices)
+      .values({ tenantId: head.tenantId, studentId: orphan.id, academicYearId: ay, kind: "emolumento", description: "Declaração", reference: "EREL0002", amountCents: 1_000_00, dueDate: "2026-12-20" })
+      .returning();
+    const [{ classGroupId }] = await db.select({ classGroupId: schema.students.classGroupId }).from(schema.students).where(eq(schema.students.id, orphan.id));
+    await db.update(schema.students).set({ classGroupId: null }).where(eq(schema.students.id, orphan.id));
+    await db.execute(sql`delete from offering_enrollments where student_id = ${orphan.id} and offering_id in (select o.id from offerings o join semesters se on se.id = o.semester_id where se.academic_year_id = ${ay})`);
+    try {
+      const without = await treasuryReport(head, {}, NOW);
+      const none = without.byTurma.at(-1)!;
+      expect(none).toMatchObject({ classGroupId: null, code: null, students: 1 });
+      expect(none.chargedCents).toBeGreaterThanOrEqual(1_000_00);
+      expect(sum(without.byTurma, (t) => t.chargedCents)).toBe(without.total!.chargedCents);
+    } finally {
+      await db.update(schema.students).set({ classGroupId }).where(eq(schema.students.id, orphan.id));
+      await db.delete(schema.invoices).where(eq(schema.invoices.id, lone.id));
+    }
+  });
+
+  it("compare the year with the one before: as it stands, and as it stood on the same date a year ago", async () => {
+    const db = await getDb();
+    const r = await treasuryReport(head, {}, NOW);
+    const c = r.comparison!;
+    expect(c.previous.label).toBe("2025/2026");
+    expect(c.atDate).toBe("2025-12-04");
+    // As it stands: the same totals as the 2025/2026 report.
+    const last = await treasuryReport(head, { academicYearId: c.previous.id }, NOW);
+    expect(c.previousNow).toEqual(last.total);
+    expect(last.comparison).toBeNull(); // nothing before it
+    // A year ago: the same charges, paid only by what had come in by the end of 4 December 2025.
+    const then = c.previousAtDate!;
+    expect(then.chargedCents).toBe(c.previousNow.chargedCents);
+    const until = new Date("2025-12-05T00:00:00+01:00");
+    const [{ cents }] = await db
+      .select({ cents: sql<number>`coalesce(sum(${schema.payments.amountCents}), 0)::bigint`.mapWith(Number) })
+      .from(schema.payments)
+      .innerJoin(schema.invoices, eq(schema.invoices.id, schema.payments.invoiceId))
+      .where(and(eq(schema.invoices.academicYearId, c.previous.id), eq(schema.payments.status, "valida"), sql`${schema.payments.paidAt} < ${until}`));
+    expect(then.receivedCents).toBe(cents);
+    expect(then.paidCents).toBeLessThan(c.previousNow.paidCents);
+    expect(then.chargedCents).toBe(then.paidCents + then.owedCents);
+    // What was due by then and unpaid was overdue then.
+    expect(then.overdueCents).toBeLessThanOrEqual(then.owedCents);
+
+    // A payment of last year reversed today still counted a year ago, not now.
+    const [paidThen] = await db
+      .select({ id: schema.payments.id, amount: schema.payments.amountCents })
+      .from(schema.payments)
+      .innerJoin(schema.invoices, eq(schema.invoices.id, schema.payments.invoiceId))
+      .where(and(eq(schema.invoices.academicYearId, c.previous.id), eq(schema.payments.status, "valida"), sql`${schema.payments.paidAt} < ${until}`))
+      .limit(1);
+    await reversePayment(head, paidThen.id, "Recibo emitido em duplicado", NOW);
+    const after = (await treasuryReport(head, {}, NOW)).comparison!;
+    expect(after.previousAtDate!.paidCents).toBe(then.paidCents);
+    expect(after.previousNow.paidCents).toBe(c.previousNow.paidCents - paidThen.amount);
+
+    // A charge of last year issued since (a late document fee, say) counts now, not a year ago.
+    await db.insert(schema.invoices).values({
+      tenantId: student.tenantId,
+      studentId: student.id,
+      academicYearId: c.previous.id,
+      kind: "emolumento",
+      description: "Certificado de 2025/2026",
+      reference: "EREL0003",
+      amountCents: 2_000_00,
+      dueDate: "2026-07-31",
+      createdAt: NOW,
+    });
+    const later = (await treasuryReport(head, {}, NOW)).comparison!;
+    expect(later.previousAtDate!.chargedCents).toBe(then.chargedCents);
+    expect(later.previousNow.chargedCents).toBe(c.previousNow.chargedCents + 2_000_00);
+  });
+
+  it("find the same day a year earlier", () => {
+    expect(aYearEarlier("2026-12-04")).toBe("2025-12-04");
+    expect(aYearEarlier("2028-02-29")).toBe("2027-02-28");
   });
 });

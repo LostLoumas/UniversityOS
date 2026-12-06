@@ -3,9 +3,12 @@ import { and, eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import {
+  admitToEspecial,
+  getEspecialAdmissions,
   getResitOptions,
   getSheetDetail,
   openResitSheet,
+  removeFromEspecial,
   publishSheet,
   saveGrades,
   submitSheet,
@@ -126,14 +129,125 @@ describe("época especial", () => {
     expect(options?.especial.candidates[0]).toMatchObject({ epoch: "recurso", result: "reprovado" });
 
     await expect(openResitSheet(reviewer, normalId, "especial", [])).rejects.toThrow(/Escolha os estudantes/);
-    await expect(openResitSheet(reviewer, normalId, "especial", [passed])).rejects.toBeInstanceOf(WorkflowError);
-    const id = await openResitSheet(reviewer, normalId, "especial", [missed]);
+    // Each one with the reason; "outro motivo" says which in the note.
+    await expect(openResitSheet(reviewer, normalId, "especial", [{ studentId: missed, reason: "" }])).rejects.toThrow(/Indique o motivo .*Escolha o motivo/);
+    await expect(openResitSheet(reviewer, normalId, "especial", [{ studentId: missed, reason: "outro", note: "" }])).rejects.toThrow(/explique na observação/);
+    await expect(openResitSheet(reviewer, normalId, "especial", [{ studentId: passed, reason: "finalista" }])).rejects.toBeInstanceOf(WorkflowError);
+    const id = await openResitSheet(reviewer, normalId, "especial", [{ studentId: missed, reason: "trabalhador_estudante" }]);
     const detail = await getSheetDetail(reviewer, id);
     expect(detail.roster.map((r) => r.studentId)).toEqual([missed]);
 
     const after = await getResitOptions(reviewer, normalId);
     expect(after?.especial.sheet?.id).toBe(id);
     expect(after?.especial.admitted.map((a) => a.studentId)).toEqual([missed]);
+
+    // The reason is kept, told to the student, and in the activity log; the docente's view doesn't carry it.
+    const kept = await getEspecialAdmissions(reviewer, id);
+    expect(kept?.reasons.get(missed)).toMatchObject({ reason: "trabalhador_estudante", note: null, grantedBy: "Teresa Neto" });
+    expect(await getEspecialAdmissions(lecturer, id)).toBeNull();
+    const db = await getDb();
+    const [st] = await db.select({ userId: schema.students.userId }).from(schema.students).where(eq(schema.students.id, missed));
+    const [note] = await db
+      .select()
+      .from(schema.notifications)
+      .where(and(eq(schema.notifications.userId, st.userId), eq(schema.notifications.title, "Admitido(a) à época especial: Estruturas de Dados e Algoritmos")));
+    expect(note.body).toMatch(/Motivo: trabalhador-estudante\./);
+    const [log] = await db.select().from(schema.auditLog).where(and(eq(schema.auditLog.action, "pauta.aberta"), eq(schema.auditLog.entityId, id)));
+    expect(log.summary).toMatch(/com 1 estudante \(1 × trabalhador-estudante\); taxa da época especial de 2\s000,00\sKz cada$/);
+  });
+
+  it("admits one more student while the docente is still entering it, with the reason", async () => {
+    const db = await getDb();
+    const especialId = (await getResitOptions(reviewer, normalId))!.especial.sheet!.id;
+    expect((await getEspecialAdmissions(reviewer, especialId))?.addable).toEqual([]);
+
+    // Another student turns out not to have passed: they may be admitted now.
+    const rows = await db.select().from(schema.grades).where(eq(schema.grades.gradeSheetId, normalId));
+    const late = rows.find((r) => ![failed, missed, passed].includes(r.studentId))!.studentId;
+    await db
+      .update(schema.grades)
+      .set({ continuous: 9, exam: 6, final: 8, result: "reprovado" })
+      .where(and(eq(schema.grades.gradeSheetId, normalId), eq(schema.grades.studentId, late)));
+    expect((await getEspecialAdmissions(reviewer, especialId))?.addable.map((c) => c.studentId)).toEqual([late]);
+
+    await expect(admitToEspecial(lecturer, especialId, { studentId: late, reason: "doenca" })).rejects.toThrow(/permissão/);
+    await expect(admitToEspecial(reviewer, especialId, { studentId: passed, reason: "doenca" })).rejects.toThrow(/ainda não tiveram aprovação/);
+    await expect(admitToEspecial(reviewer, especialId, { studentId: late, reason: "estatuto" })).rejects.toThrow(/explique/);
+    await admitToEspecial(reviewer, especialId, { studentId: late, reason: "doenca", note: "Internamento de 3 semanas, atestado entregue" });
+    await expect(admitToEspecial(reviewer, especialId, { studentId: late, reason: "doenca" })).rejects.toThrow(/ainda não estão na pauta/);
+
+    const detail = await getSheetDetail(reviewer, especialId);
+    expect(detail.roster.map((r) => r.studentId).sort()).toEqual([missed, late].sort());
+    expect(detail.roster.find((r) => r.studentId === late)?.grade?.continuous).toBe(9); // carried from the época normal
+    expect((await getEspecialAdmissions(reviewer, especialId))?.reasons.get(late)).toMatchObject({
+      reason: "doenca",
+      note: "Internamento de 3 semanas, atestado entregue",
+    });
+    const [log] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "pauta.especial_admitido"));
+    expect(log.summary).toMatch(/à época especial de Estruturas de Dados e Algoritmos \(.+\): doença ou internamento; taxa E\d{8}[0-9A-F]{6} de 2\s000,00\sKz$/);
+    const told = await db.select().from(schema.notifications).where(eq(schema.notifications.title, "Mais um estudante na época especial: Estruturas de Dados e Algoritmos"));
+    expect(told[0].userId).toBe(lecturer.userId);
+
+    // Not once the docente submitted it.
+    await db.update(schema.gradeSheets).set({ status: "submetida" }).where(eq(schema.gradeSheets.id, especialId));
+    const another = rows.find((r) => ![failed, missed, passed, late].includes(r.studentId))!.studentId;
+    await expect(admitToEspecial(reviewer, especialId, { studentId: another, reason: "finalista" })).rejects.toThrow(/já foi submetida/);
+    await db.update(schema.gradeSheets).set({ status: "rascunho" }).where(eq(schema.gradeSheets.id, especialId));
+  });
+
+  it("takes a student off with a reason before the exam is entered, never the last one, and may admit them again", async () => {
+    const db = await getDb();
+    const especialId = (await getResitOptions(reviewer, normalId))!.especial.sheet!.id;
+    const onPauta = async () => (await db.select({ id: schema.grades.studentId }).from(schema.grades).where(eq(schema.grades.gradeSheetId, especialId))).map((g) => g.id);
+    const before = await getEspecialAdmissions(reviewer, especialId);
+    expect(before!.removable).toHaveLength(2);
+    const late = before!.removable.map((r) => r.studentId).find((id) => id !== missed)!;
+
+    await expect(removeFromEspecial(lecturer, especialId, late, "Admitido por engano")).rejects.toThrow(/permissão/);
+    await expect(removeFromEspecial(reviewer, especialId, late, "")).rejects.toThrow(/Indique o motivo/);
+    await expect(removeFromEspecial(reviewer, especialId, passed, "Admitido por engano")).rejects.toThrow(/não está nesta pauta/);
+    const gone = await removeFromEspecial(reviewer, especialId, late, "Admitido por engano: já tinha aprovação noutra turma");
+    expect(await onPauta()).toEqual([missed]);
+
+    const after = await getEspecialAdmissions(reviewer, especialId);
+    expect(after!.reasons.has(late)).toBe(false);
+    expect(after!.removed).toEqual([
+      expect.objectContaining({ studentId: late, removalReason: "Admitido por engano: já tinha aprovação noutra turma", removedBy: "Teresa Neto" }),
+    ]);
+    expect(after!.removable).toEqual([]); // the last one stays
+    await expect(removeFromEspecial(reviewer, especialId, missed, "Desistiu do exame")).rejects.toThrow(/único estudante/);
+
+    // The pauta's history says who left, not why; the student is told why, the docente only that they left.
+    const detail = await getSheetDetail(lecturer, especialId);
+    const entry = detail.audit.find((a) => a.entry.action === "remocao")!;
+    expect(entry.entry).toMatchObject({ oldValue: gone.number, reason: null });
+    const [st] = await db.select({ userId: schema.students.userId }).from(schema.students).where(eq(schema.students.id, late));
+    const [toStudent] = await db
+      .select()
+      .from(schema.notifications)
+      .where(and(eq(schema.notifications.userId, st.userId), eq(schema.notifications.title, "Já não está na época especial: Estruturas de Dados e Algoritmos")));
+    expect(toStudent.body).toMatch(/Motivo: Admitido por engano/);
+    const [toDocente] = await db.select().from(schema.notifications).where(eq(schema.notifications.title, "Um estudante saiu da época especial: Estruturas de Dados e Algoritmos"));
+    expect(toDocente.userId).toBe(lecturer.userId);
+    expect(toDocente.body).not.toMatch(/engano/);
+    const [log] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "pauta.especial_retirado"));
+    expect(log.summary).toMatch(/Motivo: Admitido por engano/);
+
+    // Admitted again; once the docente enters someone's exam, that student stays.
+    expect(after!.addable.map((c) => c.studentId)).toContain(late);
+    await admitToEspecial(reviewer, especialId, { studentId: late, reason: "finalista" });
+    expect((await onPauta()).sort()).toEqual([missed, late].sort());
+    await saveGrades(lecturer, especialId, [{ studentId: missed, continuous: 12, exam: 11, examAbsent: false }], "");
+    expect((await getEspecialAdmissions(reviewer, especialId))!.removable.map((r) => r.studentId)).toEqual([late]);
+    await expect(removeFromEspecial(reviewer, especialId, missed, "Desistiu do exame")).rejects.toThrow(/já lançou o exame/);
+  });
+
+  it("refuses, in the database too, a reason that needs a note without one", async () => {
+    const db = await getDb();
+    const especialId = (await getResitOptions(reviewer, normalId))!.especial.sheet!.id;
+    await expect(
+      db.insert(schema.especialAdmissions).values({ tenantId: reviewer.tenantId, gradeSheetId: especialId, studentId: passed, reason: "outro", grantedBy: reviewer.userId }),
+    ).rejects.toThrow();
   });
 
   it("can't be opened from a pauta that isn't a published época normal", async () => {

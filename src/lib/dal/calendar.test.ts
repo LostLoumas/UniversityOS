@@ -1,11 +1,22 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { and, eq, like } from "drizzle-orm";
+import { and, eq, like, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { closedDays, nextLessonGap, nextOccurrence, parseBreak } from "@/lib/calendar";
-import { addBreak, cancelLecturerLessonsOn, cancelLesson, getCalendar, getMyLessonCalendar, getStudentCalendar, removeBreak, restoreLesson } from "./calendar";
+import {
+  addBreak,
+  addNationalHolidays,
+  cancelLecturerLessonsOn,
+  cancelLesson,
+  getCalendar,
+  getHolidayProposals,
+  getMyLessonCalendar,
+  getStudentCalendar,
+  removeBreak,
+  restoreLesson,
+} from "./calendar";
 import { createLesson, lessonsAheadFor } from "./attendance";
-import { saveExam } from "./timetable";
+import { deleteExam, saveExam } from "./timetable";
 
 /**
  * The lesson calendar against the seeded demo university: the 2026/27
@@ -229,5 +240,72 @@ describe("cancelled lessons", () => {
     expect(seen.breaks.map((b) => b.label)).toEqual(expect.arrayContaining(["Férias de Natal e Ano Novo", "Dia de Natal e da Família"]));
     // Faculty of Economics' day isn't for an Engineering student.
     expect(seen.breaks.some((b) => b.label === "Jornadas de Gestão")).toBe(false);
+  });
+});
+
+describe("national holidays", () => {
+  const status = async (viewer: Viewer = secretaria) => {
+    const p = await getHolidayProposals(viewer, null, TODAY);
+    return { p, at: new Map(p.days.map((h) => [h.date, h])) };
+  };
+
+  it("are worked out for the year, with what the calendar already says", async () => {
+    const { p, at } = await status();
+    expect(p.year?.label).toBe("2026/2027");
+    expect(p.mayMark).toBe(true);
+    // Seeded: the 25th of December on its own, and inside the Christmas break.
+    expect(at.get("2026-12-25")).toMatchObject({ status: "marcado", note: "Já marcado." });
+    // Not seeded: the pontes, a Sunday and a Saturday.
+    expect(at.get("2027-02-05")).toMatchObject({ label: "Dia do Início da Luta Armada de Libertação Nacional (ponte)", bridge: true, status: "livre", note: null });
+    expect(at.get("2027-02-08")).toMatchObject({ label: "Carnaval (ponte)", status: "livre" });
+    expect(at.get("2027-04-04")).toMatchObject({ label: "Dia da Paz e da Reconciliação Nacional", status: "livre", past: false });
+    // Past, with lessons recorded that day: said plainly, not to fix.
+    expect(at.get("2026-11-02")).toMatchObject({ status: "ocupado", past: true, note: expect.stringMatching(/^Houve aula registada de /) });
+  });
+
+  it("are marked at once for the whole university, each in the log, and left alone when already marked", async () => {
+    const year = (await status()).p.year!.id;
+    expect(await addNationalHolidays(secretaria, year, ["2027-04-04", "2027-05-01", "2026-12-25"], TODAY)).toEqual({ added: 2, alreadyMarked: 1 });
+    const { at } = await status();
+    expect(at.get("2027-04-04")).toMatchObject({ status: "marcado", note: "Já marcado." });
+    const db = await getDb();
+    const [paz] = await db.select().from(schema.teachingBreaks).where(eq(schema.teachingBreaks.startsOn, "2027-04-04"));
+    expect(paz).toMatchObject({ endsOn: "2027-04-04", kind: "feriado", facultyId: null, label: "Dia da Paz e da Reconciliação Nacional" });
+    const logged = await db.select().from(schema.auditLog).where(eq(schema.auditLog.entityId, paz.id));
+    expect(logged[0].summary).toBe("Marcou 04/04/2027 sem aulas (feriado nacional: Dia da Paz e da Reconciliação Nacional) em 2026/2027");
+    // Again: nothing more.
+    expect(await addNationalHolidays(secretaria, year, ["2027-04-04"], TODAY)).toEqual({ added: 0, alreadyMarked: 1 });
+
+    // Only the days the portal works out, of a year not over, from the list.
+    await expect(addNationalHolidays(secretaria, year, ["2027-02-10"], TODAY)).rejects.toThrow(/da lista/);
+    await expect(addNationalHolidays(secretaria, year, [], TODAY)).rejects.toThrow(/pelo menos um/);
+    const [past] = await db.select().from(schema.academicYears).where(eq(schema.academicYears.label, "2025/2026"));
+    await expect(addNationalHolidays(secretaria, past.id, ["2026-04-04"], TODAY)).rejects.toThrow(/ainda não terminou/);
+  });
+
+  it("a test on one refuses the lot, naming it, until it moves", async () => {
+    const year = (await status()).p.year!.id;
+    await saveExam(secretaria, null, ei204.id, { kind: "frequencia", epoch: "normal", date: "2027-02-05", time: "09:00", duration: "90", roomId: "" });
+    const db = await getDb();
+    const [exam] = await db
+      .select({ id: schema.examSessions.id })
+      .from(schema.examSessions)
+      .where(and(eq(schema.examSessions.offeringId, ei204.id), sql`(${schema.examSessions.startsAt} at time zone 'Africa/Luanda')::date = '2027-02-05'`));
+    const { at } = await status();
+    expect(at.get("2027-02-05")).toMatchObject({ status: "ocupado", note: "Prova de Matemática Discreta (turma EI2-M1): mude-a primeiro em Horários." });
+    await expect(addNationalHolidays(secretaria, year, ["2027-02-05", "2027-02-08"], TODAY)).rejects.toThrow(/^Nada foi marcado\. 05\/02\/2027/);
+    expect((await status()).at.get("2027-02-08")?.status).toBe("livre");
+
+    await deleteExam(secretaria, exam.id);
+    expect(await addNationalHolidays(secretaria, year, ["2027-02-05", "2027-02-08"], TODAY)).toEqual({ added: 2, alreadyMarked: 0 });
+  });
+
+  it("staff limited to a faculty see them but can't mark them", async () => {
+    const scoped = { ...secretaria, scopeFacultyId: fceg };
+    const { p } = await status(scoped);
+    expect(p.mayMark).toBe(false);
+    expect(p.days.length).toBeGreaterThan(0);
+    await expect(addNationalHolidays(scoped, p.year!.id, ["2027-03-22"], TODAY)).rejects.toThrow(/universidade inteira/);
+    await expect(getHolidayProposals(docente, null, TODAY)).rejects.toThrow(/Sem permissão/);
   });
 });

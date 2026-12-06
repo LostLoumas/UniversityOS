@@ -22,6 +22,7 @@ import {
   type StudentRowInput,
 } from "@/lib/registration";
 import { courseInScope } from "./scope";
+import { lacksPrecedence } from "./precedences";
 import { notifyOutgrownRooms } from "./timetable";
 
 /**
@@ -626,11 +627,12 @@ export async function activateAccount(
 /** Students per page in the Secretaria's list. */
 export const STUDENTS_PER_PAGE = 50;
 
-export type StudentFilter = "todos" | "por_activar" | "por_renovar" | "inactivos";
+export type StudentFilter = "todos" | "por_activar" | "por_renovar" | "sem_precedencia" | "inactivos";
 
 /**
  * The Secretaria's list of students, newest first, a page at a time.
  * "por_renovar": an active matrícula with no enrolment in the current academic year.
+ * "sem_precedencia": taking a disciplina whose precedence they don't meet (see precedences).
  */
 export async function listStudents(viewer: Viewer, opts: { q?: string; filter?: StudentFilter; page?: number } = {}) {
   assertRegistrar(viewer);
@@ -659,6 +661,7 @@ export async function listStudents(viewer: Viewer, opts: { q?: string; filter?: 
         ? and(active, sql`not exists (select 1 from ${s.enrollments} e where e.student_id = ${s.students.id} and e.academic_year_id = ${year.id})`)
         : sql`false`
       : undefined,
+    filter === "sem_precedencia" ? and(active, lacksPrecedence(s.students.id)) : undefined,
     filter === "inactivos" ? not(active) : undefined,
   );
   const [rows, [{ total }]] = await Promise.all([
@@ -752,7 +755,9 @@ export async function listFeePlans(viewer: Viewer) {
   if (!canAny(viewer, ["propinas.editar", "estudantes.registar"])) throw new RegistrationError("Sem permissão.");
   const db = await getDb();
   const ay = await getCurrentAcademicYear(db, viewer.tenantId);
-  if (!ay) return { academicYear: null, rows: [] };
+  if (!ay) return { academicYear: null, rows: [], resitDefaults: { recurso: 0, especial: 0 } };
+  const [inst] = await db.select({ settings: s.institutions.settings }).from(s.institutions).where(eq(s.institutions.id, viewer.tenantId));
+  const resitDefaults = { recurso: inst?.settings.recursoFeeCents ?? 0, especial: inst?.settings.especialFeeCents ?? 0 };
   const rows = await db
     .select({ courseId: s.courses.id, code: s.courses.code, course: s.courses.name, plan: s.feePlans })
     .from(s.courses)
@@ -762,7 +767,7 @@ export async function listFeePlans(viewer: Viewer) {
     )
     .where(and(eq(s.courses.tenantId, viewer.tenantId), courseInScope(viewer, s.courses.id)))
     .orderBy(asc(s.courses.name));
-  return { academicYear: ay, rows };
+  return { academicYear: ay, rows, resitDefaults };
 }
 
 export async function saveFeePlan(
@@ -774,6 +779,9 @@ export async function saveFeePlan(
     firstMonth: string;
     instalments: number;
     dueDay: number;
+    /** This course's resit fees; null = the university's. */
+    recursoFeeCents?: number | null;
+    especialFeeCents?: number | null;
   },
 ) {
   if (!can(viewer, "propinas.editar")) throw new RegistrationError("Sem permissão.");

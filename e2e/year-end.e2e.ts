@@ -3,7 +3,9 @@ import { sessionAs } from "./helpers";
 
 /**
  * The turn of the academic year: the Administração opens 2027/2028 and its
- * turmas, then the Secretaria renews a whole turma of 2026/2027 at once.
+ * turmas, then the Secretaria renews a whole turma of 2026/2027 at once,
+ * after seeing the suggestion count credits while the administrator tries
+ * that rule.
  *
  * This file runs last (files run in name order): once 2027/2028 is current,
  * the portals show the new year, which the other files do not expect.
@@ -51,8 +53,26 @@ test("the Administração opens a new year, and the Secretaria renews a turma wi
   await secretaria.getByRole("link", { name: /Turma EI2-M1 · 2026\/2027/ }).click();
   await expect(secretaria.getByRole("heading", { level: 1, name: "Turma EI2-M1 (2026/2027)" })).toBeVisible();
 
-  // Edvânia still has 2.º ano pautas to publish: 3.º ano, to confirm, left unticked.
+  // Counting credits (Definições → Matrículas), each count says its credits; then back to disciplinas.
+  const rule = async (by: RegExp, credits: string) => {
+    await admin.goto("/admin/definicoes");
+    await admin.getByRole("radio", { name: by }).check();
+    await admin.getByLabel("Créditos em atraso para transitar").fill(credits);
+    await admin.getByRole("button", { name: "Guardar definições" }).click();
+    await expect(admin.getByRole("status")).toContainText("Definições guardadas.");
+  };
+  await rule(/^Créditos em atraso/, "30");
+  await secretaria.reload();
+  await expect(secretaria.getByText("Transita com até 30 créditos em atraso (em Definições)", { exact: false })).toBeVisible();
   const row = secretaria.getByRole("row").filter({ hasText: STUDENT });
+  await expect(row).toContainText(/sem nota publicada · \d+ créditos/);
+  await expect(row).toContainText(/\(\d+ créditos\)/);
+  await rule(/^Disciplinas em atraso/, "12");
+  await secretaria.reload();
+  await expect(secretaria.getByText("Transita com até 2 disciplinas em atraso (em Definições)", { exact: false })).toBeVisible();
+  await expect(row).not.toContainText("créditos");
+
+  // Edvânia still has 2.º ano pautas to publish: 3.º ano, to confirm, left unticked.
   await expect(row).toContainText("A confirmar");
   await expect(row.getByLabel(`Renovar ${STUDENT}`)).not.toBeChecked();
   await expect(row.getByLabel(`Ano de ${STUDENT}`)).toHaveValue("3");

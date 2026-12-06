@@ -1,9 +1,12 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { attendancePolicy } from "@/lib/attendance";
+import { especialFeeCents, recursoFeeCents, resitFeeRequired } from "@/lib/recurso-fee";
+import { progressionRule } from "@/lib/progression";
+import { fullPaymentKinds } from "@/lib/finance";
 import {
   AdminError,
   changeRole,
@@ -234,6 +237,159 @@ describe("settings and activity", () => {
     expect((await getInstitution(admin)).settings.bankAccounts).toEqual([]);
   });
 
+  it("keeps the taxa de recurso, in kwanzas, or none", async () => {
+    const before = await getInstitution(admin);
+    const base = {
+      name: before.name,
+      shortName: before.shortName ?? "",
+      nif: before.nif ?? "",
+      email: before.email ?? "",
+      phone: before.phone ?? "",
+      website: before.website ?? "",
+      emailDomain: before.emailDomain ?? "",
+      province: before.province ?? "",
+      municipality: before.municipality ?? "",
+      address: before.address ?? "",
+      pautaVisibility: before.settings.pautaVisibility ?? "numero",
+      paymentReminderDays: before.settings.paymentReminderDays ?? 10,
+      lateFeePercent: before.settings.lateFeePercent ?? 0,
+      lateFeeFrom: before.settings.lateFeeFrom ?? "",
+    };
+    expect(recursoFeeCents(before.settings)).toBe(2_500_00); // the demo's
+    const bad = await saveInstitution(admin, { ...base, recursoFee: "dois mil" }).catch((e) => e);
+    expect(Object.keys(bad.fieldErrors)).toEqual(["recursoFee"]);
+    expect(Object.keys((await saveInstitution(admin, { ...base, recursoFee: "2 000 000" }).catch((e) => e)).fieldErrors)).toEqual(["recursoFee"]);
+    // The amount as shown in the form changes nothing.
+    expect(await saveInstitution(admin, { ...base, recursoFee: "2 500,00" })).toEqual([]);
+    expect(await saveInstitution(admin, { ...base, recursoFee: "3.000" })).toEqual(["recursoFeeCents"]);
+    expect(recursoFeeCents((await getInstitution(admin)).settings)).toBe(3_000_00);
+    // A form without it leaves it; empty turns it off.
+    expect(await saveInstitution(admin, base)).toEqual([]);
+    expect(await saveInstitution(admin, { ...base, recursoFee: "" })).toEqual(["recursoFeeCents"]);
+    expect(recursoFeeCents((await getInstitution(admin)).settings)).toBe(0);
+    const [log] = await (await getDb())
+      .select()
+      .from(schema.auditLog)
+      .where(eq(schema.auditLog.action, "definicoes.alteradas"))
+      .orderBy(desc(schema.auditLog.createdAt))
+      .limit(1);
+    expect(log.summary).toContain("taxa de recurso");
+  });
+
+  it("keeps the época especial's fee and whether only those who paid sit the exam", async () => {
+    const before = await getInstitution(admin);
+    const base = {
+      name: before.name,
+      shortName: before.shortName ?? "",
+      nif: before.nif ?? "",
+      email: before.email ?? "",
+      phone: before.phone ?? "",
+      website: before.website ?? "",
+      emailDomain: before.emailDomain ?? "",
+      province: before.province ?? "",
+      municipality: before.municipality ?? "",
+      address: before.address ?? "",
+      pautaVisibility: before.settings.pautaVisibility ?? "numero",
+      paymentReminderDays: before.settings.paymentReminderDays ?? 10,
+      lateFeePercent: before.settings.lateFeePercent ?? 0,
+      lateFeeFrom: before.settings.lateFeeFrom ?? "",
+    };
+    expect(especialFeeCents(before.settings)).toBe(2_000_00); // the demo's
+    expect(resitFeeRequired(before.settings)).toBe(false); // never set: off
+    expect(Object.keys((await saveInstitution(admin, { ...base, especialFee: "-1" }).catch((e) => e)).fieldErrors)).toEqual(["especialFee"]);
+    // Saving the rule off, as the form does when it was never set, changes nothing.
+    expect(await saveInstitution(admin, { ...base, especialFee: "2 000,00", resitFeeRequired: false })).toEqual([]);
+    expect(await saveInstitution(admin, { ...base, especialFee: "1.750", resitFeeRequired: true })).toEqual(["especialFeeCents", "resitFeeRequired"]);
+    const after = (await getInstitution(admin)).settings;
+    expect(especialFeeCents(after)).toBe(1_750_00);
+    expect(resitFeeRequired(after)).toBe(true);
+    const db = await getDb();
+    const [log] = await db
+      .select()
+      .from(schema.auditLog)
+      .where(eq(schema.auditLog.action, "definicoes.alteradas"))
+      .orderBy(desc(schema.auditLog.createdAt))
+      .limit(1);
+    expect(log.summary).toBe("Alterou os dados da universidade: taxa da época especial, pagamento antes do exame");
+    expect(await saveInstitution(admin, { ...base, especialFee: "", resitFeeRequired: false })).toEqual(["especialFeeCents", "resitFeeRequired"]);
+    expect(especialFeeCents((await getInstitution(admin)).settings)).toBe(0);
+  });
+
+  it("keeps what the suggested year counts: disciplinas, credits or both", async () => {
+    const before = await getInstitution(admin);
+    const base = {
+      name: before.name,
+      shortName: before.shortName ?? "",
+      nif: before.nif ?? "",
+      email: before.email ?? "",
+      phone: before.phone ?? "",
+      website: before.website ?? "",
+      emailDomain: before.emailDomain ?? "",
+      province: before.province ?? "",
+      municipality: before.municipality ?? "",
+      address: before.address ?? "",
+      pautaVisibility: before.settings.pautaVisibility ?? "numero",
+      paymentReminderDays: before.settings.paymentReminderDays ?? 10,
+      lateFeePercent: before.settings.lateFeePercent ?? 0,
+      lateFeeFrom: before.settings.lateFeeFrom ?? "",
+    };
+    expect(progressionRule(before.settings)).toEqual({ by: "disciplinas", maxOwed: 2, maxCredits: 12 }); // never set
+    const bad = await saveInstitution(admin, { ...base, progressionBy: "media", maxOwedCreditsToProgress: 121, maxOwedToProgress: 2 }).catch((e) => e);
+    expect(Object.keys(bad.fieldErrors).sort()).toEqual(["maxOwedCreditsToProgress", "progressionBy"]);
+    expect(Object.keys((await saveInstitution(admin, { ...base, maxOwedCreditsToProgress: 2.5 }).catch((e) => e)).fieldErrors)).toEqual(["maxOwedCreditsToProgress"]);
+    // The form as shown, defaults never set, changes nothing.
+    expect(await saveInstitution(admin, { ...base, progressionBy: "disciplinas", maxOwedCreditsToProgress: 12 })).toEqual([]);
+    expect(await saveInstitution(admin, { ...base, progressionBy: "ambos", maxOwedCreditsToProgress: 18 })).toEqual(["maxOwedCreditsToProgress", "progressionBy"]);
+    expect(progressionRule((await getInstitution(admin)).settings)).toEqual({ by: "ambos", maxOwed: 2, maxCredits: 18 });
+    const [log] = await (await getDb())
+      .select()
+      .from(schema.auditLog)
+      .where(eq(schema.auditLog.action, "definicoes.alteradas"))
+      .orderBy(desc(schema.auditLog.createdAt))
+      .limit(1);
+    expect(log.summary).toBe("Alterou os dados da universidade: créditos em atraso para transitar, regra de transição");
+    // A form without them leaves them.
+    expect(await saveInstitution(admin, base)).toEqual([]);
+    expect(await saveInstitution(admin, { ...base, progressionBy: "disciplinas", maxOwedCreditsToProgress: 12 })).toEqual(["maxOwedCreditsToProgress", "progressionBy"]);
+  });
+
+  it("keeps which kinds of charge are taken only in full", async () => {
+    const before = await getInstitution(admin);
+    const base = {
+      name: before.name,
+      shortName: before.shortName ?? "",
+      nif: before.nif ?? "",
+      email: before.email ?? "",
+      phone: before.phone ?? "",
+      website: before.website ?? "",
+      emailDomain: before.emailDomain ?? "",
+      province: before.province ?? "",
+      municipality: before.municipality ?? "",
+      address: before.address ?? "",
+      pautaVisibility: before.settings.pautaVisibility ?? "numero",
+      paymentReminderDays: before.settings.paymentReminderDays ?? 10,
+      lateFeePercent: before.settings.lateFeePercent ?? 0,
+      lateFeeFrom: before.settings.lateFeeFrom ?? "",
+    };
+    expect(fullPaymentKinds(before.settings)).toEqual([]); // never set: any part
+    expect(Object.keys((await saveInstitution(admin, { ...base, fullPaymentKinds: ["propina", "doacao"] }).catch((e) => e)).fieldErrors)).toEqual(["fullPaymentKinds"]);
+    // None ticked, as the form sends when it was never set, changes nothing.
+    expect(await saveInstitution(admin, { ...base, fullPaymentKinds: [] })).toEqual([]);
+    expect(await saveInstitution(admin, { ...base, fullPaymentKinds: ["multa", "propina"] })).toEqual(["fullPaymentKinds"]);
+    expect(fullPaymentKinds((await getInstitution(admin)).settings)).toEqual(["propina", "multa"]);
+    // The same, in another order, changes nothing; a form without it leaves it.
+    expect(await saveInstitution(admin, { ...base, fullPaymentKinds: ["propina", "multa"] })).toEqual([]);
+    expect(await saveInstitution(admin, base)).toEqual([]);
+    const [log] = await (await getDb())
+      .select()
+      .from(schema.auditLog)
+      .where(eq(schema.auditLog.action, "definicoes.alteradas"))
+      .orderBy(desc(schema.auditLog.createdAt))
+      .limit(1);
+    expect(log.summary).toBe("Alterou os dados da universidade: pagamento por inteiro");
+    expect(await saveInstitution(admin, { ...base, fullPaymentKinds: [] })).toEqual(["fullPaymentKinds"]);
+  });
+
   it("merges the general log with grade workflow events, newest first", async () => {
     const all = await listActivity(admin, { limit: 200 });
     const actions = all.entries.map((e) => e.action);
@@ -266,12 +422,12 @@ describe("academic structure", () => {
     const db = await getDb();
     const [year] = await db.select().from(schema.academicYears).where(eq(schema.academicYears.isCurrent, true));
     const group = await createClassGroup(admin, { courseId: course.id, academicYearId: year.id, yearOfStudy: 1, code: "soc1-m1", regime: "regular", shift: "manha" });
-    expect(await generateOfferings(admin, group.id)).toBe(2);
-    expect(await generateOfferings(admin, group.id)).toBe(0); // idempotent
+    expect((await generateOfferings(admin, group.id)).opened).toBe(2);
+    expect((await generateOfferings(admin, group.id)).opened).toBe(0); // idempotent
     // A double click: two requests at once open each disciplina once (audit D5).
     const twin = await createClassGroup(admin, { courseId: course.id, academicYearId: year.id, yearOfStudy: 1, code: "soc1-n1", regime: "pos_laboral", shift: "noite" });
     const both = await Promise.all([generateOfferings(admin, twin.id), generateOfferings(admin, twin.id)]);
-    expect(both[0] + both[1]).toBe(2);
+    expect(both[0].opened + both[1].opened).toBe(2);
     const twinOfferings = await db.select().from(schema.offerings).where(eq(schema.offerings.classGroupId, twin.id));
     expect(twinOfferings).toHaveLength(2);
     expect(await db.select().from(schema.gradeSheets).where(inArray(schema.gradeSheets.offeringId, twinOfferings.map((o) => o.id)))).toHaveLength(2);

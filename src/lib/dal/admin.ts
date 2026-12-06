@@ -1,11 +1,14 @@
 import "server-only";
-import { and, asc, count, desc, eq, ilike, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, ilike, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { getDb, schema, type DB } from "@/db";
 import type { InstitutionSettings } from "@/db/schema";
 import type { Viewer } from "@/lib/auth";
 import { type AttendancePolicy, validateAttendancePolicy } from "@/lib/attendance";
 import { AUDIT_GROUPS, recordAudit, type AuditGroup } from "@/lib/audit";
 import { bankAccounts, parseBankAccounts, sameAccounts, type BankAccountInput } from "@/lib/bank";
+import { parseRecursoFee } from "@/lib/recurso-fee";
+import { fullPaymentKinds, INVOICE_KINDS, type InvoiceKind } from "@/lib/finance";
+import { MAX_OWED_CREDITS_LIMIT, MAX_OWED_LIMIT, PROGRESSION_BY, progressionRule, type ProgressionBy } from "@/lib/progression";
 import { fold, isValidBI, normalizePhone, PROVINCES } from "@/lib/locale";
 import {
   can,
@@ -619,6 +622,17 @@ export type InstitutionInput = {
   studentsPerInvigilator?: number;
   /** Disciplinas em atraso allowed to move up a year. Left out by callers that don't edit it. */
   maxOwedToProgress?: number;
+  /** Their credits allowed, and what is counted ("disciplinas", "creditos", "ambos"). Left out by callers that don't edit them. */
+  maxOwedCreditsToProgress?: number;
+  progressionBy?: string;
+  /** The taxa de exame de recurso as typed ("2 500,00"; empty or 0 = none). Left out by callers that don't edit it. */
+  recursoFee?: string;
+  /** The época especial's fee, the same way. */
+  especialFee?: string;
+  /** Whether only students who paid may have an exam grade entered. Left out by callers that don't edit it. */
+  resitFeeRequired?: boolean;
+  /** Kinds of charge taken only in full (src/lib/finance.ts); empty = any part. Left out by callers that don't edit it. */
+  fullPaymentKinds?: string[];
   /** The bank accounts as typed, in order (empty rows dropped). Left out by callers that don't edit them. */
   bankAccounts?: BankAccountInput[];
 };
@@ -644,7 +658,13 @@ const FIELD_LABEL: Record<string, string> = {
   attendanceEditDays: "prazo de correcção das presenças",
   studentsPerInvigilator: "estudantes por vigilante",
   maxOwedToProgress: "disciplinas em atraso para transitar",
+  maxOwedCreditsToProgress: "créditos em atraso para transitar",
+  progressionBy: "regra de transição",
+  recursoFeeCents: "taxa de recurso",
+  especialFeeCents: "taxa da época especial",
+  resitFeeRequired: "pagamento antes do exame",
   bankAccounts: "contas bancárias",
+  fullPaymentKinds: "pagamento por inteiro",
 };
 
 export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
@@ -679,8 +699,20 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
   }
   const maxOwed = input.maxOwedToProgress;
   if (maxOwed !== undefined && (!Number.isInteger(maxOwed) || maxOwed < 0 || maxOwed > 20)) {
-    errors.maxOwedToProgress = "Entre 0 e 20 disciplinas.";
+    errors.maxOwedToProgress = `Entre 0 e ${MAX_OWED_LIMIT} disciplinas.`;
   }
+  const maxCredits = input.maxOwedCreditsToProgress;
+  if (maxCredits !== undefined && (!Number.isInteger(maxCredits) || maxCredits < 0 || maxCredits > MAX_OWED_CREDITS_LIMIT)) {
+    errors.maxOwedCreditsToProgress = `Entre 0 e ${MAX_OWED_CREDITS_LIMIT} créditos.`;
+  }
+  const by = input.progressionBy;
+  if (by !== undefined && !PROGRESSION_BY.includes(by as ProgressionBy)) errors.progressionBy = "Escolha o que conta para transitar.";
+  const recursoFee = input.recursoFee === undefined ? undefined : parseRecursoFee(input.recursoFee);
+  if (recursoFee === null) errors.recursoFee = "Valor em kwanzas, de 0 a 1 000 000 (vazio ou 0 = sem taxa).";
+  const especialFee = input.especialFee === undefined ? undefined : parseRecursoFee(input.especialFee);
+  if (especialFee === null) errors.especialFee = "Valor em kwanzas, de 0 a 1 000 000 (vazio ou 0 = sem taxa).";
+  const wholeKinds = input.fullPaymentKinds;
+  if (wholeKinds && wholeKinds.some((k) => !INVOICE_KINDS.includes(k as InvoiceKind))) errors.fullPaymentKinds = "Escolha os tipos de cobrança da lista.";
   const banks = input.bankAccounts ? parseBankAccounts(input.bankAccounts) : null;
   if (banks) Object.assign(errors, banks.errors);
   if (Object.keys(errors).length) throw new AdminError("Corrija os campos assinalados.", errors);
@@ -701,7 +733,13 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
     }),
     ...(perInvigilator !== undefined && { studentsPerInvigilator: perInvigilator }),
     ...(maxOwed !== undefined && { maxOwedToProgress: maxOwed }),
+    ...(maxCredits !== undefined && { maxOwedCreditsToProgress: maxCredits }),
+    ...(by !== undefined && { progressionBy: by as ProgressionBy }),
+    ...(typeof recursoFee === "number" && { recursoFeeCents: recursoFee }),
+    ...(typeof especialFee === "number" && { especialFeeCents: especialFee }),
+    ...(input.resitFeeRequired !== undefined && { resitFeeRequired: input.resitFeeRequired }),
     ...(banks && { bankAccounts: banks.accounts }),
+    ...(wholeKinds && { fullPaymentKinds: fullPaymentKinds({ fullPaymentKinds: wholeKinds }) }),
   };
   const next = {
     name: t(input.name),
@@ -731,10 +769,27 @@ export async function saveInstitution(viewer: Viewer, input: InstitutionInput) {
         "attendanceEditDays",
         "studentsPerInvigilator",
         "maxOwedToProgress",
+        "maxOwedCreditsToProgress",
+        "progressionBy",
+        "recursoFeeCents",
+        "especialFeeCents",
+        "resitFeeRequired",
+        "fullPaymentKinds",
       ] as const
-    ).filter(
-      (k) => (before.settings[k] ?? null) !== (settings[k] ?? null),
-    ),
+    ).filter((k) => {
+      // A rule never set is off (or its default): saving it so changes nothing.
+      const value = (v: InstitutionSettings) =>
+        k === "resitFeeRequired"
+          ? Boolean(v[k])
+          : k === "progressionBy"
+            ? progressionRule(v).by
+            : k === "maxOwedCreditsToProgress"
+              ? progressionRule(v).maxCredits
+              : k === "fullPaymentKinds"
+                ? fullPaymentKinds(v).join(",")
+                : (v[k] ?? null);
+      return value(before.settings) !== value(settings);
+    }),
     ...(sameAccounts(bankAccounts(before.settings), bankAccounts(settings)) ? [] : ["bankAccounts"]),
   ];
   if (!changed.length) return [];
@@ -842,7 +897,8 @@ export async function listActivity(
           .where(
             and(
               eq(s.gradeAuditLog.tenantId, viewer.tenantId),
-              ne(s.gradeAuditLog.action, "lancamento"),
+              // Entering marks is routine; a turma change and a removal from the época especial are already in the log, with their reasons.
+              notInArray(s.gradeAuditLog.action, ["lancamento", "transferencia", "remocao"]),
               opts.before ? lt(s.gradeAuditLog.createdAt, opts.before) : undefined,
             ),
           )

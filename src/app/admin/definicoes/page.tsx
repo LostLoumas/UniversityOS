@@ -7,9 +7,11 @@ import { PageHeader } from "@/components/ui";
 import { SettingsTabs } from "./tabs";
 import { attendancePolicy } from "@/lib/attendance";
 import { studentsPerInvigilator } from "@/lib/timetable";
-import { maxOwedToProgress } from "@/lib/progression";
+import { PROGRESSION_BY, PROGRESSION_BY_LABEL, progressionRule, type ProgressionBy } from "@/lib/progression";
 import { PROVINCES } from "@/lib/locale";
 import { bankAccounts, formatIban, MAX_BANK_ACCOUNTS } from "@/lib/bank";
+import { fullPaymentKinds, INVOICE_KINDS, kzInput, type InvoiceKind } from "@/lib/finance";
+import { especialFeeCents, recursoFeeCents, resitFeeRequired } from "@/lib/recurso-fee";
 
 export const metadata = { title: "Definições · Administração" };
 
@@ -31,6 +33,11 @@ const LABELS = {
   attendanceEditDays: "Correcção pelo docente",
   studentsPerInvigilator: "Estudantes por vigilante",
   maxOwedToProgress: "Disciplinas em atraso para transitar",
+  maxOwedCreditsToProgress: "Créditos em atraso para transitar",
+  fullPaymentKinds: "Só se pagam por inteiro",
+  progressionBy: "O que conta para transitar",
+  recursoFee: "Taxa de recurso",
+  especialFee: "Taxa da época especial",
   ...Object.fromEntries(
     Array.from({ length: MAX_BANK_ACCOUNTS }, (_, i) => [
       [`bank_${i}`, `Conta ${i + 1}: banco`],
@@ -38,6 +45,22 @@ const LABELS = {
       [`iban_${i}`, `Conta ${i + 1}: IBAN`],
     ]).flat(),
   ),
+};
+
+/** The kinds of charge, as the Tesouraria knows them (emolumentos cover documents and exam fees). */
+const WHOLE_KIND_LABEL: Record<InvoiceKind, string> = {
+  propina: "Propinas",
+  matricula: "Matrículas",
+  inscricao: "Confirmações de matrícula",
+  emolumento: "Emolumentos (documentos e taxas de exame)",
+  multa: "Multas por atraso",
+};
+
+/** What each way of counting means for the student. */
+const PROGRESSION_HINT: Record<ProgressionBy, string> = {
+  disciplinas: "Conta quantas disciplinas o estudante deve, seja qual for o peso de cada uma. O limite de créditos não se aplica.",
+  creditos: "Soma os créditos das disciplinas que deve: duas leves podem pesar menos do que uma pesada. O limite de disciplinas não se aplica.",
+  ambos: "Transita só dentro dos dois limites: nem mais disciplinas, nem mais créditos do que os indicados.",
 };
 
 const VISIBILITY = [
@@ -51,6 +74,10 @@ export default async function SettingsPage() {
   const inst = await getInstitution(viewer);
   const attendance = attendancePolicy(inst.settings);
   const accounts = bankAccounts(inst.settings);
+  const recursoFee = recursoFeeCents(inst.settings);
+  const especialFee = especialFeeCents(inst.settings);
+  const rule = progressionRule(inst.settings);
+  const wholeKinds = fullPaymentKinds(inst.settings);
 
   return (
     <>
@@ -158,6 +185,24 @@ export default async function SettingsPage() {
           >
             <input type="date" name="lateFeeFrom" className="field w-56" defaultValue={inst.settings.lateFeeFrom ?? ""} />
           </FormField>
+          <fieldset className="sm:col-span-2">
+            <legend className="mb-1 text-[13px] font-semibold text-ink-2">Só se pagam por inteiro</legend>
+            <p className="mb-2 text-[12px] text-ink-3">
+              A Tesouraria regista só o valor em falta, de uma vez; as outras cobranças aceitam pagamentos parciais. O que já foi pago em parte paga-se pelo
+              resto.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {INVOICE_KINDS.map((k) => (
+                <label
+                  key={k}
+                  className="flex cursor-pointer items-center gap-2 rounded-full border border-line px-3 py-1.5 text-[13px] has-[:checked]:border-rio has-[:checked]:bg-rio-soft/50"
+                >
+                  <input type="checkbox" name="fullPaymentKinds" value={k} defaultChecked={wholeKinds.includes(k)} className="accent-[var(--color-rio)]" />
+                  {WHOLE_KIND_LABEL[k]}
+                </label>
+              ))}
+            </div>
+          </fieldset>
         </FormSection>
 
         <FormSection
@@ -233,13 +278,58 @@ export default async function SettingsPage() {
         </FormSection>
 
         <FormSection
+          title="Recurso e época especial"
+          description="Cobradas a cada estudante admitido, por disciplina, e pagas na Tesouraria em 7 dias (ou até à véspera do exame, se for antes). Quem não for fazer o exame desiste no portal antes de ele começar, e a taxa por pagar é anulada. Cada curso pode ter as suas em Propinas."
+        >
+          <FormField label="Taxa de recurso" required={false} hint="Cobrada ao abrir a pauta de recurso. Vazio ou 0 = sem taxa.">
+            <div className="flex items-center gap-2">
+              <input name="recursoFee" className="field w-36 tabular" inputMode="decimal" defaultValue={recursoFee ? kzInput(recursoFee) : ""} placeholder="0,00" />
+              <span className="text-[14px] text-ink-2">Kz</span>
+            </div>
+          </FormField>
+          <FormField label="Taxa da época especial" required={false} hint="Cobrada ao admitir cada estudante. Vazio ou 0 = sem taxa.">
+            <div className="flex items-center gap-2">
+              <input name="especialFee" className="field w-36 tabular" inputMode="decimal" defaultValue={especialFee ? kzInput(especialFee) : ""} placeholder="0,00" />
+              <span className="text-[14px] text-ink-2">Kz</span>
+            </div>
+          </FormField>
+          <label className="flex cursor-pointer gap-3 rounded-xl border border-line px-4 py-3 has-[:checked]:border-rio has-[:checked]:bg-rio-soft/50 sm:col-span-2">
+            <input type="checkbox" name="resitFeeRequired" defaultChecked={resitFeeRequired(inst.settings)} className="mt-1 accent-[var(--color-rio)]" />
+            <span>
+              <span className="block text-[14px] font-semibold">Só lança o exame quem pagou</span>
+              <span className="block text-[12px] text-ink-3">
+                Sem a taxa paga (ou anulada pela Tesouraria), o docente só pode lançar a falta, e a pauta não é submetida nem validada com um exame por pagar. Desligado, quem não pagou fica só assinalado na pauta.
+              </span>
+            </span>
+          </label>
+        </FormSection>
+
+        <FormSection
           title="Matrículas"
           description="Ao renovar as matrículas de uma turma, o portal sugere o ano de cada estudante pelas disciplinas do plano que ainda não fez. A Secretaria confirma cada renovação e pode escolher outro ano."
         >
+          <fieldset className="space-y-2 sm:col-span-2">
+            <legend className="mb-2 text-[13px] font-semibold text-ink-2">O que conta para transitar</legend>
+            {PROGRESSION_BY.map((by) => (
+              <label key={by} className="flex cursor-pointer gap-3 rounded-xl border border-line px-4 py-3 has-[:checked]:border-rio has-[:checked]:bg-rio-soft/50">
+                <input type="radio" name="progressionBy" value={by} defaultChecked={rule.by === by} className="mt-1 accent-[var(--color-rio)]" />
+                <span>
+                  <span className="block text-[14px] font-semibold">{PROGRESSION_BY_LABEL[by]}</span>
+                  <span className="block text-[12px] text-ink-3">{PROGRESSION_HINT[by]}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
           <FormField label="Disciplinas em atraso para transitar" hint="Com até este número de disciplinas em atraso, o estudante passa ao ano seguinte; com mais, repete. 0 = só transita com tudo aprovado.">
             <div className="flex items-center gap-2">
-              <input name="maxOwedToProgress" className="field w-24 tabular" inputMode="numeric" defaultValue={maxOwedToProgress(inst.settings)} />
+              <input name="maxOwedToProgress" className="field w-24 tabular" inputMode="numeric" defaultValue={rule.maxOwed} />
               <span className="text-[14px] text-ink-2">disciplinas</span>
+            </div>
+          </FormField>
+          <FormField label="Créditos em atraso para transitar" hint="A soma dos créditos das disciplinas em atraso, como estão no plano curricular. 0 = só transita com tudo aprovado.">
+            <div className="flex items-center gap-2">
+              <input name="maxOwedCreditsToProgress" className="field w-24 tabular" inputMode="numeric" defaultValue={rule.maxCredits} />
+              <span className="text-[14px] text-ink-2">créditos</span>
             </div>
           </FormField>
         </FormSection>

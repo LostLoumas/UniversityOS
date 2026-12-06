@@ -4,7 +4,7 @@ import { anonymous, demo, sessionAs, signIn } from "./helpers";
 /**
  * After the audit: security headers and the health check, a person's own
  * password, the Secretaria correcting a student, the regulations per course,
- * and opening a recurso.
+ * and opening a recurso with its exam.
  */
 
 test("pages carry the security headers, and the health check answers", async ({ browser }) => {
@@ -106,6 +106,11 @@ test("a regulation of its own for one disciplina, then a recurso from opening to
 
   await secretaria.goto(`/academico/pautas/${sheetId}`);
   await expect(secretaria.getByRole("heading", { name: "Época de recurso" })).toBeVisible();
+  // The exam is set as it opens: six days from now, 15:00 to 17:00, without a room.
+  const opening = secretaria.locator("section.card").filter({ has: secretaria.getByRole("heading", { name: "Época de recurso" }) });
+  const examDay = new Date(Date.now() + 6 * 86_400_000).toLocaleDateString("sv-SE", { timeZone: "Africa/Luanda" });
+  await opening.getByLabel("Data do exame").fill(examDay);
+  await opening.getByLabel("Hora").fill("15:00");
   secretaria.once("dialog", (d) => d.accept());
   await secretaria.getByRole("button", { name: "Abrir pauta de recurso" }).click();
   await expect(secretaria).not.toHaveURL(new RegExp(sheetId!));
@@ -113,17 +118,108 @@ test("a regulation of its own for one disciplina, then a recurso from opening to
   await expect(secretaria.getByText(/Época de recurso/).first()).toBeVisible();
   await expect(secretaria.getByText(/nota do exame da época de recurso/)).toBeVisible();
 
+  // The demo's taxa de recurso (2 500 Kz) is charged to each admitted student; the pauta shows who hasn't paid.
+  await expect(secretaria.getByText(/ainda não pag(ou|aram) a taxa de recurso/)).toBeVisible();
+  // Due the day before the exam: five days from now.
+  const luandaDay = (days: number) => new Date(Date.now() + days * 86_400_000).toLocaleDateString("sv-SE", { timeZone: "Africa/Luanda" });
+  const shown = (iso: string) => iso.split("-").reverse().join("/");
+  await expect(secretaria.getByRole("row").filter({ hasText: "Edvânia" })).toContainText(`Taxa por pagar até ${shown(luandaDay(5))}`);
+  // Moved in Horários to nine days from now, the unpaid fees follow it: due a week from today, and each student is told with the exam's new date.
+  // Estatística was last year's second semester.
+  await secretaria.goto("/academico/horarios");
+  await secretaria.getByLabel("Semestre").selectOption({ label: "2025/2026 · 2.º Semestre" });
+  await secretaria.getByRole("button", { name: "Ver", exact: true }).click();
+  await secretaria.getByRole("row").filter({ hasText: "EI1-M1" }).getByRole("link", { name: "EI1-M1" }).click();
+  const recursoExam = secretaria.locator("details").filter({ has: secretaria.locator("summary", { hasText: /Estatística.*Época de recurso/ }) });
+  await recursoExam.locator(":scope > summary").click();
+  await recursoExam.getByLabel("Data", { exact: true }).fill(luandaDay(9));
+  await recursoExam.getByRole("button", { name: "Guardar" }).click();
+  await expect(secretaria.getByRole("status")).toContainText(/Prova alterada\..* taxas de exame por pagar mudaram de prazo com a prova/);
+  await secretaria.goto(recursoUrl);
+  await expect(secretaria.getByRole("row").filter({ hasText: "Edvânia" })).toContainText(`Taxa por pagar até ${shown(luandaDay(7))}`);
+  const others = (await secretaria.locator("tbody tr td:nth-child(2)").allInnerTexts())
+    .map((t) => t.split("\n")[0].trim())
+    .filter((n) => !n.startsWith("Edvânia"));
+  expect(others.length).toBeGreaterThan(0);
+  const leaver = others[0];
+
   await secretaria.goto(`/academico/pautas/${sheetId}`);
-  await expect(secretaria.getByRole("link", { name: "Ver a pauta" })).toBeVisible();
+  const recursoCard = secretaria.locator("section.card").filter({ has: secretaria.getByRole("heading", { name: "Época de recurso" }) });
+  await expect(recursoCard.getByRole("link", { name: "Ver a pauta" })).toBeVisible();
 
   await student.goto("/estudante/notificacoes");
   await expect(student.getByText(/Admitido\(a\) à época de recurso: Estatística/).first()).toBeVisible();
+  const [y, m, d] = examDay.split("-");
+  await expect(student.getByText(`Exame: ${d}/${m}/${y}, das 15:00 às 17:00.`, { exact: false }).first()).toBeVisible();
+  await expect(student.getByText(/^Passou para .*A taxa de recurso \(referência R20250147[0-9A-F]{6}, .*\) passa a ser paga na Tesouraria até /).first()).toContainText(
+    `até ${shown(luandaDay(7))} (era ${shown(luandaDay(5))}).`,
+  );
+  // "Exames de recurso", or "Recurso e época especial" for a student also on Estatística's época especial (from especial-reasons).
+  const recursos = (page: typeof student) =>
+    page
+      .locator("section.card")
+      .filter({ has: page.getByRole("heading", { name: /^(Exames de recurso|Recurso e época especial)$/ }) })
+      .getByRole("listitem")
+      .filter({ hasText: "Estatística" })
+      .filter({ hasText: "Época de recurso" });
+  await student.goto("/estudante/notas");
+  await expect(recursos(student)).toContainText("Taxa por pagar");
+  await expect(recursos(student)).toContainText(/2\s500,00\sKz/);
+  await expect(recursos(student).getByRole("button", { name: "Desistir do exame" })).toBeVisible();
+
+  // The Tesouraria records her payment against that charge.
+  const cashier = await sessionAs(browser, "Tesouraria");
+  await cashier.getByLabel("Procurar estudante").fill("20250147");
+  await cashier.getByLabel("Procurar estudante").press("Enter");
+  await cashier.getByRole("link", { name: "Edvânia Manuel Sebastião" }).click();
+  await cashier.getByRole("radio", { name: /Exame de recurso — Estatística/ }).check();
+  await cashier.getByLabel("Meio de pagamento").selectOption("numerario");
+  await cashier.getByRole("button", { name: "Registar pagamento e emitir recibo" }).click();
+  await expect(cashier.getByText(/registado no recibo RC-\d{4}\/\d{5}/)).toBeVisible();
+  await student.reload();
+  await expect(recursos(student)).toContainText("Taxa paga");
+
+  // Another admitted student won't sit it: they withdraw, and their unpaid fee is cancelled.
+  const [first, ...rest] = leaver.split(" ");
+  const fold = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const other = await anonymous(browser);
+  await signIn(other, `${fold(first)}.${fold(rest.at(-1)!)}@unipalanca.test`, demo("Estudante").password);
+  await other.goto("/estudante/notas");
+  other.once("dialog", (d) => d.accept());
+  await recursos(other).getByRole("button", { name: "Desistir do exame" }).click();
+  await expect(recursos(other)).toContainText(/Desistiu a \d{2}\/\d{2}\/\d{4}/);
+  await expect(recursos(other)).toContainText("Taxa anulada");
+  await secretaria.goto(recursoUrl);
+  await expect(secretaria.getByRole("row").filter({ hasText: leaver })).toHaveCount(0);
+  const withdrawnCard = secretaria.locator("section.card").filter({ has: secretaria.getByRole("heading", { name: "Desistiram do exame" }) });
+  await expect(withdrawnCard).toContainText(leaver);
+  await expect(withdrawnCard).toContainText("Pelo próprio, no portal");
+
+  // Changed their mind: the Secretaria admits them again (charged anew), then records the withdrawal they ask for at the desk.
+  secretaria.once("dialog", (d) => d.accept());
+  await withdrawnCard.getByRole("listitem").filter({ hasText: leaver }).getByRole("button", { name: "Voltar a admitir" }).click();
+  await expect(secretaria.getByRole("row").filter({ hasText: leaver })).toContainText("Taxa por pagar");
+  await expect(withdrawnCard).toBeHidden();
+  const withdrawFor = secretaria.locator("section.card").filter({ has: secretaria.getByRole("heading", { name: "Registar uma desistência" }) });
+  await withdrawFor.getByRole("radio", { name: new RegExp(leaver) }).check();
+  await withdrawFor.getByLabel("Motivo da desistência").fill("Pediu-a pessoalmente na Secretaria");
+  secretaria.once("dialog", (d) => d.accept());
+  await withdrawFor.getByRole("button", { name: "Registar a desistência" }).click();
+  await expect(secretaria.getByRole("row").filter({ hasText: leaver })).toHaveCount(0);
+  await expect(withdrawnCard).toContainText("Motivo: Pediu-a pessoalmente na Secretaria");
+  await expect(withdrawnCard).toContainText("Registada por");
+  await other.goto("/estudante/notificacoes");
+  await expect(other.getByText(/Desistência registada: Estatística/).first()).toBeVisible();
 
   // Estatística's docente is Isabel Cassoma: she enters only the exam.
   const docente = await anonymous(browser);
   await signIn(docente, "isabel.cassoma@unipalanca.test", demo("Docente").password);
   await docente.goto(recursoUrl.replace("/academico/", "/docente/"));
   await expect(docente.getByText(/só os estudantes admitidos/)).toBeVisible();
+  await expect(docente.getByText(/\(\d{8}\) desistiu do exame/)).toBeVisible();
+  await expect(docente.getByText(/registou a desistência de \d{8}/)).toBeVisible();
+  await expect(docente.getByRole("row").filter({ hasText: "Edvânia" })).not.toContainText("Taxa por pagar");
+  if (others.length > 1) await expect(docente.getByText("Taxa por pagar").first()).toBeVisible();
   const continuous = docente.locator('input[aria-label^="Avaliação de "]').filter({ visible: true });
   const exams = docente.locator('input[aria-label^="Exame de "]').filter({ visible: true });
   const admitted = await exams.count();

@@ -4,6 +4,8 @@ import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { recordAudit } from "@/lib/audit";
 import { can } from "@/lib/permissions";
+import { comesBefore } from "@/lib/precedences";
+import { coursePrecedences, leftOut } from "./precedences";
 import { resolveScheme } from "./rules";
 
 /**
@@ -199,7 +201,7 @@ export async function getCurriculum(viewer: Viewer, courseId: string) {
     .from(s.disciplines)
     .where(and(eq(s.disciplines.courseId, courseId), eq(s.disciplines.tenantId, viewer.tenantId)))
     .orderBy(asc(s.disciplines.yearOfStudy), asc(s.disciplines.semesterNumber), asc(s.disciplines.code));
-  return { ...course, disciplines };
+  return { ...course, disciplines, precedences: await coursePrecedences(db, courseId) };
 }
 
 export async function saveDiscipline(
@@ -234,6 +236,29 @@ export async function saveDiscipline(
   if (!Number.isInteger(input.credits) || input.credits < 1 || input.credits > 30) errors.credits = "Entre 1 e 30.";
   if (!Number.isInteger(input.workloadHours) || input.workloadHours < 1 || input.workloadHours > 600) errors.workloadHours = "Entre 1 e 600 horas.";
   fail(errors);
+  if (input.id && isUuid(input.id)) {
+    // Moving it in the plan keeps every precedence pointing to an earlier semester.
+    const slot = { yearOfStudy: input.yearOfStudy, semesterNumber: input.semesterNumber };
+    const requires = await db
+      .select({ name: s.disciplines.name, yearOfStudy: s.disciplines.yearOfStudy, semesterNumber: s.disciplines.semesterNumber })
+      .from(s.disciplinePrecedences)
+      .innerJoin(s.disciplines, eq(s.disciplines.id, s.disciplinePrecedences.requiresId))
+      .where(eq(s.disciplinePrecedences.disciplineId, input.id));
+    const requiredBy = await db
+      .select({ name: s.disciplines.name, yearOfStudy: s.disciplines.yearOfStudy, semesterNumber: s.disciplines.semesterNumber })
+      .from(s.disciplinePrecedences)
+      .innerJoin(s.disciplines, eq(s.disciplines.id, s.disciplinePrecedences.disciplineId))
+      .where(eq(s.disciplinePrecedences.requiresId, input.id));
+    const tooEarly = requires.filter((r) => !comesBefore(r, slot));
+    const tooLate = requiredBy.filter((r) => !comesBefore(slot, r));
+    if (tooEarly.length || tooLate.length) {
+      throw new StructureError(
+        tooEarly.length
+          ? `Tem como precedência ${tooEarly.map((r) => r.name).join(", ")}, que ficaria no mesmo semestre ou depois. Retire primeiro a precedência.`
+          : `É precedência de ${tooLate.map((r) => r.name).join(", ")}, que ficaria no mesmo semestre ou antes. Retire primeiro a precedência.`,
+      );
+    }
+  }
   const values = {
     code: c,
     name,
@@ -505,7 +530,11 @@ export async function generateOfferings(viewer: Viewer, classGroupId: string) {
       .from(s.disciplines)
       .where(and(eq(s.disciplines.courseId, course.id), eq(s.disciplines.yearOfStudy, group.yearOfStudy))),
     db.select().from(s.semesters).where(eq(s.semesters.academicYearId, year.id)),
-    db.select({ id: s.students.id }).from(s.students).where(eq(s.students.classGroupId, group.id)),
+    db
+      .select({ id: s.students.id, name: s.users.fullName })
+      .from(s.students)
+      .innerJoin(s.users, eq(s.users.id, s.students.userId))
+      .where(eq(s.students.classGroupId, group.id)),
     db.select({ disciplineId: s.offerings.disciplineId }).from(s.offerings).where(eq(s.offerings.classGroupId, group.id)),
   ]);
   if (curriculum.length === 0) throw new StructureError(`O plano curricular de ${course.name} não tem disciplinas do ${group.yearOfStudy}.º ano.`);
@@ -515,12 +544,21 @@ export async function generateOfferings(viewer: Viewer, classGroupId: string) {
   if (missingSemesters.length) {
     throw new StructureError(`Crie primeiro o ${missingSemesters.join(".º e ")}.º semestre de ${year.label} no calendário.`);
   }
-  if (todo.length === 0) return 0;
+  if (todo.length === 0) return { opened: 0, leftOut: [] as { discipline: string; students: string[] }[] };
+
+  // Each student is put only in the disciplinas whose precedences they meet
+  // (or will, taking the other in this turma first); the rest are reported.
+  const skip = new Map<string, Set<string>>();
+  for (const st of students) {
+    const out = await leftOut(db, viewer.tenantId, st.id, todo.map((d) => d.id));
+    for (const id of out.keys()) skip.set(id, (skip.get(id) ?? new Set()).add(st.id));
+  }
 
   // Two clicks at once: the unique index lets only one create each disciplina;
   // the other skips it and reports what it really opened.
   return db.transaction(async (tx) => {
     let opened = 0;
+    const notEnrolled: { discipline: string; students: string[] }[] = [];
     for (const d of todo) {
       const semester = semesters.find((x) => x.number === d.semesterNumber)!;
       const [offering] = await tx
@@ -530,12 +568,15 @@ export async function generateOfferings(viewer: Viewer, classGroupId: string) {
         .returning();
       if (!offering) continue;
       opened++;
-      if (students.length) {
+      const skipped = skip.get(d.id) ?? new Set<string>();
+      const enrolled = students.filter((st) => !skipped.has(st.id));
+      if (enrolled.length) {
         await tx
           .insert(s.offeringEnrollments)
-          .values(students.map((st) => ({ tenantId: viewer.tenantId, offeringId: offering.id, studentId: st.id })))
+          .values(enrolled.map((st) => ({ tenantId: viewer.tenantId, offeringId: offering.id, studentId: st.id })))
           .onConflictDoNothing();
       }
+      if (skipped.size) notEnrolled.push({ discipline: d.name, students: students.filter((st) => skipped.has(st.id)).map((st) => st.name) });
       const scheme = await resolveScheme(tx as unknown as DB, viewer.tenantId, offering.id);
       await tx.insert(s.gradeSheets).values({ tenantId: viewer.tenantId, offeringId: offering.id, gradingSchemeId: scheme.id });
     }
@@ -543,13 +584,15 @@ export async function generateOfferings(viewer: Viewer, classGroupId: string) {
       await log(
         viewer,
         "estrutura.turma",
-        `Abriu ${opened} ${opened === 1 ? "disciplina" : "disciplinas"} na turma ${group.code} (${year.label})`,
+        `Abriu ${opened} ${opened === 1 ? "disciplina" : "disciplinas"} na turma ${group.code} (${year.label})${
+          notEnrolled.length ? `; sem precedência, não inscritos: ${notEnrolled.map((n) => `${n.discipline} (${n.students.join(", ")})`).join("; ")}` : ""
+        }`,
         "turma",
         group.id,
         tx,
       );
     }
-    return opened;
+    return { opened, leftOut: notEnrolled };
   });
 }
 

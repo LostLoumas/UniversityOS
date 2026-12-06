@@ -28,6 +28,7 @@ import {
   type UnavailabilityInput,
 } from "@/lib/timetable";
 import { examStudentClashes, sitsExam } from "./clashes";
+import { redatedNotice, redateResitFees } from "./recurso-fees";
 import { courseInScope, isCourseInScope } from "./scope";
 
 /**
@@ -861,6 +862,42 @@ async function invigilatorsOf(db: Pick<DB, "select">, examId: string) {
 /** "Prova de frequência" is feminine, "Exame" masculine. */
 const agree = (kind: "frequencia" | "exame", feminine: string) => (kind === "frequencia" ? feminine : feminine.replace(/a$/, "o"));
 
+/**
+ * The resit fees still owed follow their exam (recurso-fees.ts): re-dated for
+ * each resit época named, inside the exam's transaction. Returns, per student
+ * user, the sentences telling them; `notices` gets a notice of its own for
+ * each student `told` won't cover.
+ */
+async function feesFollowExam(
+  tx: Tx,
+  viewer: Viewer,
+  off: Offering,
+  epochs: ("normal" | "recurso" | "especial")[],
+  why: string,
+) {
+  const sentences = new Map<string, string[]>();
+  for (const epoch of new Set(epochs)) {
+    if (epoch === "normal") continue;
+    const fees = await redateResitFees(tx, { tenantId: viewer.tenantId, actorUserId: viewer.userId, offeringId: off.id, epoch, why, now: new Date() });
+    for (const f of fees) sentences.set(f.userId, [...(sentences.get(f.userId) ?? []), redatedNotice(epoch, f)]);
+  }
+  return sentences;
+}
+
+/** A notice of its own for each student whose fee moved but who wasn't told with the exam. */
+function feeNotices(viewer: Viewer, off: Offering, sentences: Map<string, string[]>, told: Set<string>) {
+  return [...sentences]
+    .filter(([userId]) => !told.has(userId))
+    .map(([userId, lines]) => ({
+      tenantId: viewer.tenantId,
+      userId,
+      kind: "academico" as const,
+      title: `Novo prazo da taxa do exame de ${off.discipline}`,
+      body: lines.join(" "),
+      href: "/estudante/notas",
+    }));
+}
+
 const examWhen = (date: string, time: string, minutes: number, room: string | null | undefined) =>
   `${formatDate(date)}, das ${time} às ${addMinutes(time, minutes)}${room ? `, ${room}` : ""}`;
 
@@ -871,11 +908,30 @@ const examWhen = (date: string, time: string, minutes: number, room: string | nu
  * it (the docente included) and how many its students need (0: not checked).
  */
 export async function saveExam(viewer: Viewer, examId: string | null, offeringId: string, input: ExamInput, invigilatorIds: string[] = []) {
+  const db = await getDb();
+  const prepared = await prepareExam(db, viewer, offeringId, input, invigilatorIds);
+  const { off, startsAt, watchers } = prepared;
+  const per = await perInvigilator(db, viewer.tenantId);
+  const { id: savedId, feesMoved } = await db.transaction((tx) => writeExam(tx, viewer, prepared, examId));
+  // Students who also sit another test then: allowed, but said (only for a test to come).
+  const clashes = startsAt >= new Date() ? await examStudentClashes(db, viewer.tenantId, [savedId]) : [];
+  return {
+    watching: (off.lecturerId ? 1 : 0) + watchers.length,
+    needed: invigilatorsNeeded(off.enrolled, per),
+    clashingStudents: new Set(clashes.map((c) => c.studentId)).size,
+    feesMoved,
+  };
+}
+
+export type PreparedExam = Awaited<ReturnType<typeof prepareExam>>;
+type Tx = Parameters<Parameters<DB["transaction"]>[0]>[0];
+
+/** A test or exam as typed, checked against the form's rules, with its disciplina and invigilators: what writeExam needs. */
+export async function prepareExam(db: DB, viewer: Viewer, offeringId: string, input: ExamInput, invigilatorIds: string[] = []) {
   assertMayManage(viewer);
   const parsed = parseExam(input);
   if ("errors" in parsed) throw new TimetableError("Corrija os campos assinalados.", parsed.errors);
   const exam = parsed.exam;
-  const db = await getDb();
   const off = await loadOffering(db, viewer, offeringId);
   const startsAt = luandaInstant(exam.date, exam.time);
   const label = `${EXAM_KIND_LABEL[exam.kind]} de ${off.discipline}`;
@@ -886,125 +942,139 @@ export async function saveExam(viewer: Viewer, examId: string | null, offeringId
   if (wanted.length > MAX_INVIGILATORS) throw new TimetableError("Corrija os campos assinalados.", { invigilators: `No máximo ${MAX_INVIGILATORS} vigilantes.` });
   const watchers = wanted.length ? await eligibleInvigilators(db, viewer, wanted) : [];
   if (watchers.length !== wanted.length) throw new TimetableError("Corrija os campos assinalados.", { invigilators: "Escolha os vigilantes da lista." });
-  const per = await perInvigilator(db, viewer.tenantId);
+  return { exam, off, startsAt, label, watchers };
+}
 
-  const savedId = await db.transaction(async (tx) => {
-    await lockTimetable(tx, viewer.tenantId);
-    let before: typeof s.examSessions.$inferSelect | undefined;
-    if (examId) {
-      if (!UUID.test(examId)) throw new TimetableError("Prova não encontrada.");
-      [before] = await tx.select().from(s.examSessions).where(and(eq(s.examSessions.id, examId), eq(s.examSessions.tenantId, viewer.tenantId)));
-      if (!before || before.offeringId !== off.id) throw new TimetableError("Prova não encontrada.");
-    }
-    const room = await bookableRoom(tx, viewer.tenantId, exam.roomId, before?.roomId, off);
-    // Not on a day without lessons (feriado, pausa) of the university or the turma's faculty.
-    const [closed] = await tx
-      .select({ label: s.teachingBreaks.label })
-      .from(s.teachingBreaks)
-      .where(
-        and(
-          eq(s.teachingBreaks.tenantId, viewer.tenantId),
-          lte(s.teachingBreaks.startsOn, exam.date),
-          gte(s.teachingBreaks.endsOn, exam.date),
-          or(
-            isNull(s.teachingBreaks.facultyId),
-            sql`${s.teachingBreaks.facultyId} = (select d.faculty_id from courses c join departments d on d.id = c.department_id where c.id = ${off.courseId})`,
-          ),
+/**
+ * Set (examId null) or move a prepared test or exam inside a transaction:
+ * the room, the day, the turma's, the room's, the docente's and the
+ * invigilators' clashes are checked under the timetable lock, and everyone
+ * concerned is told (the students only if `tellStudents`, for a resit whose
+ * admission notice already gives the date). Returns its id and when it is.
+ */
+export async function writeExam(tx: Tx, viewer: Viewer, prepared: PreparedExam, examId: string | null, opts: { tellStudents?: boolean } = {}) {
+  const { exam, off, startsAt, label, watchers } = prepared;
+  const tellStudents = opts.tellStudents ?? true;
+  await lockTimetable(tx, viewer.tenantId);
+  let before: typeof s.examSessions.$inferSelect | undefined;
+  if (examId) {
+    if (!UUID.test(examId)) throw new TimetableError("Prova não encontrada.");
+    [before] = await tx.select().from(s.examSessions).where(and(eq(s.examSessions.id, examId), eq(s.examSessions.tenantId, viewer.tenantId)));
+    if (!before || before.offeringId !== off.id) throw new TimetableError("Prova não encontrada.");
+  }
+  const room = await bookableRoom(tx, viewer.tenantId, exam.roomId, before?.roomId, off);
+  // Not on a day without lessons (feriado, pausa) of the university or the turma's faculty.
+  const [closed] = await tx
+    .select({ label: s.teachingBreaks.label })
+    .from(s.teachingBreaks)
+    .where(
+      and(
+        eq(s.teachingBreaks.tenantId, viewer.tenantId),
+        lte(s.teachingBreaks.startsOn, exam.date),
+        gte(s.teachingBreaks.endsOn, exam.date),
+        or(
+          isNull(s.teachingBreaks.facultyId),
+          sql`${s.teachingBreaks.facultyId} = (select d.faculty_id from courses c join departments d on d.id = c.department_id where c.id = ${off.courseId})`,
         ),
-      );
-    if (closed) throw new TimetableError("Corrija os campos assinalados.", { date: `${formatDate(exam.date)} não tem aulas nem provas: ${closed.label}.` });
-    const clash = await examClash(tx, viewer.tenantId, off, startsAt, exam.durationMinutes, exam.roomId, examId);
-    if (clash) throw new TimetableError(clash);
-    if (off.lecturerId && off.lecturerUserId) {
-      const docente = { userId: off.lecturerUserId, lecturerId: off.lecturerId, name: off.lecturerName ?? "O docente" };
-      const busy = await personBusy(tx, viewer.tenantId, docente, startsAt, exam.durationMinutes, examId);
-      if (busy) throw new TimetableError(busy);
-    }
-    for (const w of watchers) {
-      const busy = await personBusy(tx, viewer.tenantId, w, startsAt, exam.durationMinutes, examId);
-      if (busy) throw new TimetableError(`Vigilância: ${busy}`, { invigilators: `${w.name} não pode vigiar a essa hora.` });
-    }
+      ),
+    );
+  if (closed) throw new TimetableError("Corrija os campos assinalados.", { date: `${formatDate(exam.date)} não tem aulas nem provas: ${closed.label}.` });
+  const clash = await examClash(tx, viewer.tenantId, off, startsAt, exam.durationMinutes, exam.roomId, examId);
+  if (clash) throw new TimetableError(clash);
+  if (off.lecturerId && off.lecturerUserId) {
+    const docente = { userId: off.lecturerUserId, lecturerId: off.lecturerId, name: off.lecturerName ?? "O docente" };
+    const busy = await personBusy(tx, viewer.tenantId, docente, startsAt, exam.durationMinutes, examId);
+    if (busy) throw new TimetableError(busy);
+  }
+  for (const w of watchers) {
+    const busy = await personBusy(tx, viewer.tenantId, w, startsAt, exam.durationMinutes, examId);
+    if (busy) throw new TimetableError(`Vigilância: ${busy}`, { invigilators: `${w.name} não pode vigiar a essa hora.` });
+  }
 
-    const values = { kind: exam.kind, epoch: exam.epoch, startsAt, durationMinutes: exam.durationMinutes, roomId: exam.roomId };
-    let id = before?.id;
-    if (before) await tx.update(s.examSessions).set(values).where(eq(s.examSessions.id, before.id));
-    else [{ id }] = await tx.insert(s.examSessions).values({ ...values, tenantId: viewer.tenantId, offeringId: off.id }).returning({ id: s.examSessions.id });
+  const values = { kind: exam.kind, epoch: exam.epoch, startsAt, durationMinutes: exam.durationMinutes, roomId: exam.roomId };
+  let id = before?.id;
+  if (before) await tx.update(s.examSessions).set(values).where(eq(s.examSessions.id, before.id));
+  else [{ id }] = await tx.insert(s.examSessions).values({ ...values, tenantId: viewer.tenantId, offeringId: off.id }).returning({ id: s.examSessions.id });
 
-    const had = before ? await invigilatorsOf(tx, before.id) : [];
-    const added = watchers.filter((w) => !had.some((h) => h.userId === w.userId));
-    const removed = had.filter((h) => !watchers.some((w) => w.userId === h.userId));
-    if (removed.length) {
-      await tx.delete(s.examInvigilators).where(and(eq(s.examInvigilators.examId, id!), inArray(s.examInvigilators.userId, removed.map((r) => r.userId))));
-    }
-    if (added.length) {
-      await tx.insert(s.examInvigilators).values(added.map((w) => ({ tenantId: viewer.tenantId, examId: id!, userId: w.userId, assignedBy: viewer.userId })));
-    }
+  const had = before ? await invigilatorsOf(tx, before.id) : [];
+  const added = watchers.filter((w) => !had.some((h) => h.userId === w.userId));
+  const removed = had.filter((h) => !watchers.some((w) => w.userId === h.userId));
+  if (removed.length) {
+    await tx.delete(s.examInvigilators).where(and(eq(s.examInvigilators.examId, id!), inArray(s.examInvigilators.userId, removed.map((r) => r.userId))));
+  }
+  if (added.length) {
+    await tx.insert(s.examInvigilators).values(added.map((w) => ({ tenantId: viewer.tenantId, examId: id!, userId: w.userId, assignedBy: viewer.userId })));
+  }
 
-    const now = examWhen(exam.date, exam.time, exam.durationMinutes, room?.name);
-    let was: string | null = null;
-    if (before) {
-      const p = luandaParts(before.startsAt);
-      was = examWhen(p.date, p.time, before.durationMinutes, await roomName(tx, before.roomId));
-    }
-    const moved = !before || was !== now || before.kind !== exam.kind || before.epoch !== exam.epoch;
-    const notices: (typeof s.notifications.$inferInsert)[] = [];
-    if (moved) {
-      // Everyone, invigilators included (new ones hear it here).
-      for (const { userId, href } of await examAudience(tx, viewer.tenantId, off, watchers, exam.epoch)) {
-        notices.push({
-          tenantId: viewer.tenantId,
-          userId,
-          kind: "academico",
-          title: before ? `${label}: nova data` : `${label} ${agree(exam.kind, "marcada")}`,
-          body: before
-            ? `Passou para ${now} (era ${was}). ${EPOCH_LABEL[exam.epoch]}, turma ${off.classCode}.`
-            : `${now}. ${EPOCH_LABEL[exam.epoch]}, turma ${off.classCode}.`,
-          href,
-        });
-      }
-    } else {
-      for (const w of added) {
-        notices.push({ tenantId: viewer.tenantId, userId: w.userId, kind: "academico", title: `Vigilância: ${label}`, body: `${now}. Turma ${off.classCode}.`, href: invigilationHref(w.role) });
-      }
-    }
-    for (const r of removed) {
+  const now = examWhen(exam.date, exam.time, exam.durationMinutes, room?.name);
+  let was: string | null = null;
+  if (before) {
+    const p = luandaParts(before.startsAt);
+    was = examWhen(p.date, p.time, before.durationMinutes, await roomName(tx, before.roomId));
+  }
+  const moved = !before || was !== now || before.kind !== exam.kind || before.epoch !== exam.epoch;
+  const notices: (typeof s.notifications.$inferInsert)[] = [];
+  let feesMoved = 0;
+  if (moved) {
+    // The resit fees still owed follow the exam, told with it.
+    const why = before ? `${label} passou para ${now}` : `${label} ${agree(exam.kind, "marcada")} para ${now}`;
+    const fees = await feesFollowExam(tx, viewer, off, [exam.epoch, ...(before ? [before.epoch] : [])], why);
+    feesMoved = [...fees.values()].reduce((n, lines) => n + lines.length, 0);
+    const told = new Set<string>();
+    // Everyone, invigilators included (new ones hear it here).
+    for (const { userId, href } of await examAudience(tx, viewer.tenantId, off, watchers, exam.epoch)) {
+      if (!tellStudents && href === "/estudante/horario") continue;
+      const fee = href === "/estudante/horario" ? fees.get(userId) : undefined;
+      if (fee) told.add(userId);
       notices.push({
         tenantId: viewer.tenantId,
-        userId: r.userId,
+        userId,
         kind: "academico",
-        title: `Já não vigia: ${label}`,
-        body: `${was ?? now}. Turma ${off.classCode}.`,
-        href: invigilationHref(r.role),
+        title: before ? `${label}: nova data` : `${label} ${agree(exam.kind, "marcada")}`,
+        body: [
+          before ? `Passou para ${now} (era ${was}).` : `${now}.`,
+          `${EPOCH_LABEL[exam.epoch]}, turma ${off.classCode}.`,
+          ...(fee ?? []),
+        ].join(" "),
+        href,
       });
     }
-    if (notices.length) await tx.insert(s.notifications).values(notices);
+    notices.push(...feeNotices(viewer, off, fees, told));
+  } else {
+    for (const w of added) {
+      notices.push({ tenantId: viewer.tenantId, userId: w.userId, kind: "academico", title: `Vigilância: ${label}`, body: `${now}. Turma ${off.classCode}.`, href: invigilationHref(w.role) });
+    }
+  }
+  for (const r of removed) {
+    notices.push({
+      tenantId: viewer.tenantId,
+      userId: r.userId,
+      kind: "academico",
+      title: `Já não vigia: ${label}`,
+      body: `${was ?? now}. Turma ${off.classCode}.`,
+      href: invigilationHref(r.role),
+    });
+  }
+  if (notices.length) await tx.insert(s.notifications).values(notices);
 
-    if (!moved && !added.length && !removed.length) return id!; // nothing changed
-    const who = added.length || removed.length ? `; vigilantes: ${watchers.map((w) => w.name).join(", ") || "nenhum"}` : "";
-    await recordAudit(
-      {
-        tenantId: viewer.tenantId,
-        actorUserId: viewer.userId,
-        action: before ? "prova.alterada" : "prova.marcada",
-        summary: before
-          ? moved
-            ? `Mudou ${label.toLowerCase()} (turma ${off.classCode}) de ${was} para ${now}${who}`
-            : `Mudou os vigilantes de ${label.toLowerCase()} (turma ${off.classCode}, ${now})${who}`
-          : `Marcou ${label.toLowerCase()} (turma ${off.classCode}): ${now}${who}`,
-        entityType: "horario",
-        entityId: off.classGroupId,
-      },
-      tx,
-    );
-    return id!;
-  });
-  // Students who also sit another test then: allowed, but said (only for a test to come).
-  const clashes = startsAt >= new Date() ? await examStudentClashes(db, viewer.tenantId, [savedId]) : [];
-  return {
-    watching: (off.lecturerId ? 1 : 0) + watchers.length,
-    needed: invigilatorsNeeded(off.enrolled, per),
-    clashingStudents: new Set(clashes.map((c) => c.studentId)).size,
-  };
+  if (!moved && !added.length && !removed.length) return { id: id!, when: now, feesMoved }; // nothing changed
+  const who = added.length || removed.length ? `; vigilantes: ${watchers.map((w) => w.name).join(", ") || "nenhum"}` : "";
+  await recordAudit(
+    {
+      tenantId: viewer.tenantId,
+      actorUserId: viewer.userId,
+      action: before ? "prova.alterada" : "prova.marcada",
+      summary: before
+        ? moved
+          ? `Mudou ${label.toLowerCase()} (turma ${off.classCode}) de ${was} para ${now}${who}`
+          : `Mudou os vigilantes de ${label.toLowerCase()} (turma ${off.classCode}, ${now})${who}`
+        : `Marcou ${label.toLowerCase()} (turma ${off.classCode}): ${now}${who}`,
+      entityType: "horario",
+      entityId: off.classGroupId,
+    },
+    tx,
+  );
+  return { id: id!, when: now, feesMoved };
 }
 
 export async function deleteExam(viewer: Viewer, examId: string) {
@@ -1017,25 +1087,31 @@ export async function deleteExam(viewer: Viewer, examId: string) {
   const p = luandaParts(exam.startsAt);
   const at = examWhen(p.date, p.time, exam.durationMinutes, await roomName(db, exam.roomId));
   const label = `${EXAM_KIND_LABEL[exam.kind]} de ${off.discipline}`;
-  await db.transaction(async (tx) => {
+  const feesMoved = await db.transaction(async (tx) => {
     const watchers = await invigilatorsOf(tx, examId);
     await tx.delete(s.examSessions).where(eq(s.examSessions.id, examId));
+    // The resit fees still owed follow it (a week from their charge, without an exam).
+    const fees = await feesFollowExam(tx, viewer, off, [exam.epoch], `${label} ${agree(exam.kind, "desmarcada")} (era ${at})`);
+    const told = new Set<string>();
+    const notices: (typeof s.notifications.$inferInsert)[] = [];
     // Only a test still to come is news to anyone.
     if (exam.startsAt > new Date()) {
-      const audience = await examAudience(tx, viewer.tenantId, off, watchers, exam.epoch);
-      if (audience.length) {
-        await tx.insert(s.notifications).values(
-          audience.map(({ userId, href }) => ({
-            tenantId: viewer.tenantId,
-            userId,
-            kind: "academico" as const,
-            title: `${label}: ${agree(exam.kind, "desmarcada")}`,
-            body: `${exam.kind === "frequencia" ? "A prova" : "O exame"} de ${at} foi ${agree(exam.kind, "desmarcada")}. A nova data será anunciada.`,
-            href,
-          })),
-        );
+      for (const { userId, href } of await examAudience(tx, viewer.tenantId, off, watchers, exam.epoch)) {
+        const fee = href === "/estudante/horario" ? fees.get(userId) : undefined;
+        if (fee) told.add(userId);
+        notices.push({
+          tenantId: viewer.tenantId,
+          userId,
+          kind: "academico",
+          title: `${label}: ${agree(exam.kind, "desmarcada")}`,
+          body: [`${exam.kind === "frequencia" ? "A prova" : "O exame"} de ${at} foi ${agree(exam.kind, "desmarcada")}. A nova data será anunciada.`, ...(fee ?? [])].join(" "),
+          href,
+        });
       }
     }
+    notices.push(...feeNotices(viewer, off, fees, told));
+    if (notices.length) await tx.insert(s.notifications).values(notices);
+    const moved = [...fees.values()].reduce((n, lines) => n + lines.length, 0);
     await recordAudit(
       {
         tenantId: viewer.tenantId,
@@ -1047,8 +1123,9 @@ export async function deleteExam(viewer: Viewer, examId: string) {
       },
       tx,
     );
+    return moved;
   });
-  return off.classGroupId;
+  return { classGroupId: off.classGroupId, feesMoved };
 }
 
 /* ───────────────────────── Invigilators ───────────────────────── */

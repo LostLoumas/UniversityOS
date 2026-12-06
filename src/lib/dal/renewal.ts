@@ -5,7 +5,7 @@ import type { Viewer } from "@/lib/auth";
 import { recordAudit } from "@/lib/audit";
 import { isPassing } from "@/lib/grading";
 import { can } from "@/lib/permissions";
-import { maxOwedToProgress, suggestProgression, type Standing, type Suggestion } from "@/lib/progression";
+import { progressionRule, suggestProgression, type ProgressionRule, type Standing, type Suggestion } from "@/lib/progression";
 import type { Regime } from "@/lib/registration";
 import { getCurrentAcademicYear } from "./registration";
 import { courseInScope } from "./scope";
@@ -63,7 +63,8 @@ export async function listRenewalGroups(viewer: Viewer) {
 
 /**
  * For each student, the disciplinas of the plan up to their year that they
- * sat and never passed (em atraso), and those with no published result yet.
+ * sat and never passed (em atraso), and those with no published result yet,
+ * each with its credits.
  */
 export async function standingOf(db: DB, tenantId: string, students: { id: string; courseId: string; yearOfStudy: number }[]) {
   const result = new Map<string, Standing>();
@@ -72,7 +73,7 @@ export async function standingOf(db: DB, tenantId: string, students: { id: strin
   const maxYear = Math.max(...students.map((x) => x.yearOfStudy));
   const [plan, published] = await Promise.all([
     db
-      .select({ id: s.disciplines.id, courseId: s.disciplines.courseId, yearOfStudy: s.disciplines.yearOfStudy })
+      .select({ id: s.disciplines.id, courseId: s.disciplines.courseId, yearOfStudy: s.disciplines.yearOfStudy, credits: s.disciplines.credits })
       .from(s.disciplines)
       .where(and(eq(s.disciplines.tenantId, tenantId), inArray(s.disciplines.courseId, courseIds), lte(s.disciplines.yearOfStudy, maxYear))),
     db
@@ -99,14 +100,18 @@ export async function standingOf(db: DB, tenantId: string, students: { id: strin
   }
   for (const st of students) {
     const mine = sat.get(st.id) ?? new Map<string, boolean>();
-    let owed = 0;
-    let unpublished = 0;
+    const standing: Standing = { owed: 0, unpublished: 0, owedCredits: 0, unpublishedCredits: 0 };
     for (const d of plan) {
       if (d.courseId !== st.courseId || d.yearOfStudy > st.yearOfStudy) continue;
-      if (!mine.has(d.id)) unpublished++;
-      else if (!mine.get(d.id)) owed++;
+      if (!mine.has(d.id)) {
+        standing.unpublished++;
+        standing.unpublishedCredits += d.credits;
+      } else if (!mine.get(d.id)) {
+        standing.owed++;
+        standing.owedCredits += d.credits;
+      }
     }
-    result.set(st.id, { owed, unpublished });
+    result.set(st.id, standing);
   }
   return result;
 }
@@ -167,7 +172,7 @@ export async function getRenewalBatch(viewer: Viewer, group: RenewalGroup) {
   const [course] = courseId
     ? await db.select().from(s.courses).where(and(eq(s.courses.id, courseId), eq(s.courses.tenantId, viewer.tenantId), courseInScope(viewer, s.courses.id)))
     : [];
-  if (!course) return { academicYear: ay.label, course: null, label: null, students: [], classGroups: [], hasFeePlan: false, maxOwed: 0, durationYears: 0 };
+  if (!course) return { academicYear: ay.label, course: null, label: null, students: [], classGroups: [], hasFeePlan: false, rule: progressionRule(null), durationYears: 0 };
 
   const [label, classGroups, [plan], [inst]] = await Promise.all([
     "classGroupId" in group
@@ -189,7 +194,7 @@ export async function getRenewalBatch(viewer: Viewer, group: RenewalGroup) {
       .where(and(eq(s.feePlans.tenantId, viewer.tenantId), eq(s.feePlans.academicYearId, ay.id), eq(s.feePlans.courseId, course.id))),
     db.select({ settings: s.institutions.settings }).from(s.institutions).where(eq(s.institutions.id, viewer.tenantId)),
   ]);
-  const maxOwed = maxOwedToProgress(inst?.settings);
+  const rule: ProgressionRule = progressionRule(inst?.settings);
   const standing = await standingOf(
     db,
     viewer.tenantId,
@@ -198,7 +203,7 @@ export async function getRenewalBatch(viewer: Viewer, group: RenewalGroup) {
 
   const students: RenewalCandidate[] = rows.map((r) => {
     const st = standing.get(r.studentId)!;
-    const suggestion = suggestProgression({ yearOfStudy: r.yearOfStudy, durationYears: course.durationYears, maxOwed, ...st });
+    const suggestion = suggestProgression({ yearOfStudy: r.yearOfStudy, durationYears: course.durationYears, rule, ...st });
     const turma = pickTurma(classGroups, suggestion.year, r.regime, r.lastShift);
     return {
       studentId: r.studentId,
@@ -218,7 +223,7 @@ export async function getRenewalBatch(viewer: Viewer, group: RenewalGroup) {
     students,
     classGroups,
     hasFeePlan: !!plan,
-    maxOwed,
+    rule,
     durationYears: course.durationYears,
   };
 }
@@ -263,14 +268,14 @@ export async function renewMany(viewer: Viewer, items: RenewalItem[], opts: { ge
     }
   }
 
-  const renewed: { studentId: string; name: string }[] = [];
+  const renewed: { studentId: string; name: string; leftOut: string }[] = [];
   const refused: { studentId: string; name: string; reason: string }[] = [];
   let invoices = 0;
   for (const item of items) {
     const name = nameOf.get(item.studentId) ?? "Estudante";
     try {
       const r = await renewEnrolment(viewer, item.studentId, { ...item, generateFees: opts.generateFees });
-      renewed.push({ studentId: item.studentId, name });
+      renewed.push({ studentId: item.studentId, name, leftOut: r.leftOut });
       invoices += r.invoices;
     } catch (e) {
       if (!(e instanceof StudentRecordError)) throw e;
@@ -322,6 +327,6 @@ export async function getRenewalSuggestion(viewer: Viewer, studentId: string) {
       : Promise.resolve([]),
   ]);
   const mine = standing.get(studentId)!;
-  const suggestion = suggestProgression({ yearOfStudy: st.yearOfStudy, durationYears: st.durationYears, maxOwed: maxOwedToProgress(inst?.settings), ...mine });
+  const suggestion = suggestProgression({ yearOfStudy: st.yearOfStudy, durationYears: st.durationYears, rule: progressionRule(inst?.settings), ...mine });
   return { standing: mine, suggestion, suggestedTurmaId: pickTurma(groups, suggestion.year, st.regime, st.lastShift)?.id ?? null };
 }

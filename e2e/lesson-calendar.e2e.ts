@@ -5,6 +5,7 @@ import { sessionAs } from "./helpers";
  * The lesson calendar: the Secretaria sees the seeded holidays and marks a
  * day without lessons; the docente cancels one of their lessons, the student
  * sees it on their timetable with the reason, and the docente puts it back.
+ * Then the Secretaria marks the national holidays the portal works out.
  */
 
 const REASON = "o docente acompanha a visita de estudo à Refinaria";
@@ -49,4 +50,26 @@ test("days without lessons and a cancelled lesson reach the docente and the stud
   await cancelled.getByRole("button", { name: "Afinal há aula" }).click();
   await expect(docente.getByRole("status")).toContainText("volta a realizar-se");
   await expect(docente.getByRole("listitem").filter({ hasText: REASON })).toHaveCount(0);
+});
+
+test("the Secretaria marks the year's national holidays and pontes at once", async ({ browser }) => {
+  const secretaria = await sessionAs(browser, "Área Académica");
+  await secretaria.goto("/academico/horarios/calendario");
+  const card = secretaria.locator("section").filter({ has: secretaria.getByRole("heading", { name: "Feriados nacionais" }) });
+  await expect(card).toContainText("2026/2027: 5 por marcar");
+  // Those not yet marked come ticked; past ones with lessons and those already marked can't be.
+  await expect(card.getByLabel(/^05\/02\/2027/)).toBeChecked();
+  await expect(card.getByLabel(/^05\/02\/2027/)).toHaveAccessibleName(/Dia do Início da Luta Armada de Libertação Nacional \(ponte\)/);
+  await expect(card.getByLabel(/^02\/11\/2026/)).toBeDisabled();
+  await expect(card.getByText(/^Houve aula registada de /).first()).toBeVisible();
+  await expect(card.getByLabel(/^25\/12\/2026/)).toBeDisabled();
+
+  // Leave the 1st of May for later.
+  await card.getByLabel(/^01\/05\/2027/).uncheck();
+  await card.getByRole("button", { name: "Marcar os escolhidos" }).click();
+  await expect(secretaria.getByRole("status")).toContainText("Marcados 4 feriados sem aulas");
+  await expect(secretaria.getByRole("row").filter({ hasText: "Carnaval (ponte)" })).toContainText("08/02/2027");
+  await expect(card.getByLabel(/^08\/02\/2027/)).toBeDisabled();
+  await expect(card.getByLabel(/^01\/05\/2027/)).toBeEnabled();
+  await expect(card).toContainText("2026/2027: 1 por marcar");
 });

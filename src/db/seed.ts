@@ -110,6 +110,8 @@ export async function seed(db: DB) {
         attendanceWarningPercent: 85,
         attendanceLatesPerAbsence: 3,
         attendanceEditDays: 7,
+        recursoFeeCents: 2_500_00,
+        especialFeeCents: 2_000_00,
         // A made-up bank (code 9999, which no Angolan bank uses); the IBANs pass the mod-97 check.
         bankAccounts: [
           { bank: "Banco Exemplo", iban: "AO06999900010001234567861", holder: "Universidade Palanca" },
@@ -230,6 +232,17 @@ export async function seed(db: DB) {
     )
     .returning();
   const disc = (code: string) => disciplines.find((d) => d.code === code)!;
+  // Precedências: what must be done (or being done) first.
+  const precedences: [code: string, requires: string][] = [
+    ["EI107", "EI102"], // POO ← Programação
+    ["EI201", "EI102"], // Estruturas de Dados ← Programação
+    ["EI201", "EI107"], //                    ← POO
+    ["EI208", "EI202"], // Bases de Dados II ← I
+    ["EI209", "EI106"], // Probabilidades ← Estatística
+  ];
+  await db
+    .insert(s.disciplinePrecedences)
+    .values(precedences.map(([code, requires]) => ({ tenantId, disciplineId: disc(code).id, requiresId: disc(requires).id })));
 
   const [cg25, cg26] = await db
     .insert(s.classGroups)
@@ -673,10 +686,12 @@ export async function seed(db: DB) {
   ] as const;
   let receipt = 1040;
   const lastReceipt = new Map<number, number>(); // year → highest receipt number used
+  // Each year's charges are issued with its matrícula, on 1 September (the Tesouraria's year-on-year comparison reads this).
+  const issued = { [ay25.id]: new Date("2025-09-01T09:00:00+01:00"), [ay26.id]: new Date("2026-09-01T09:00:00+01:00") };
   for (const [i, st] of students.entries()) {
     const invoiceValues: (typeof s.invoices.$inferInsert)[] = [
-      { tenantId, studentId: st.id, academicYearId: ay25.id, kind: "matricula", description: "Matrícula 2025/2026", reference: `M25${String(i).padStart(4, "0")}`, amountCents: 35_000_00, dueDate: "2025-09-30", status: "paga" },
-      { tenantId, studentId: st.id, academicYearId: ay26.id, kind: "inscricao", description: "Confirmação de matrícula 2026/2027", reference: `C26${String(i).padStart(4, "0")}`, amountCents: 25_000_00, dueDate: "2026-09-30", status: "paga" },
+      { tenantId, studentId: st.id, academicYearId: ay25.id, kind: "matricula", description: "Matrícula 2025/2026", reference: `M25${String(i).padStart(4, "0")}`, amountCents: 35_000_00, dueDate: "2025-09-30", status: "paga", createdAt: issued[ay25.id] },
+      { tenantId, studentId: st.id, academicYearId: ay26.id, kind: "inscricao", description: "Confirmação de matrícula 2026/2027", reference: `C26${String(i).padStart(4, "0")}`, amountCents: 25_000_00, dueDate: "2026-09-30", status: "paga", createdAt: issued[ay26.id] },
       ...months.map(([ym, label]) => ({
         tenantId,
         studentId: st.id,
@@ -687,6 +702,7 @@ export async function seed(db: DB) {
         amountCents: PROPINA,
         dueDate: `${ym}-10`,
         status: (ym <= "2026-10" ? "paga" : "pendente") as "paga" | "pendente",
+        createdAt: issued[ym < "2026-09" ? ay25.id : ay26.id],
       })),
     ];
     const invoices = await db.insert(s.invoices).values(invoiceValues).returning();

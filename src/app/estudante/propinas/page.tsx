@@ -5,6 +5,7 @@ import { getFinance } from "@/lib/dal/student";
 import { Card, CardHeader, EmptyState, PageHeader, Pill, Segmented, Stat } from "@/components/ui";
 import { formatDate, formatKz, formatPhone, PAYMENT_METHOD_LABEL } from "@/lib/locale";
 import { bankAccounts, formatIban } from "@/lib/bank";
+import { fullPaymentKinds, type InvoiceKind } from "@/lib/finance";
 import { CopyButton } from "@/components/copy-button";
 import type { InstitutionSettings } from "@/db/schema";
 
@@ -146,6 +147,7 @@ function HowToPay({
   const { address, municipality } = institution ?? {};
   const where = municipality && !address?.includes(municipality) ? [address, municipality].filter(Boolean).join(", ") : (address ?? "");
   const accounts = bankAccounts(institution?.settings);
+  const whole = fullPaymentKinds(institution?.settings).map((k) => WHOLE_KIND[k]);
   return (
     <Card className="mt-4" id="como-pagar">
       <CardHeader title="Como pagar" subtitle="Todos os pagamentos passam pela Tesouraria da universidade." />
@@ -170,6 +172,14 @@ function HowToPay({
             prestação certa.
           </dd>
         </div>
+        {whole.length > 0 && (
+          <div className="md:col-span-2">
+            <dt className="font-semibold">Pague por inteiro</dt>
+            <dd className="mt-0.5 text-ink-2">
+              A Tesouraria só aceita o valor em falta, de uma vez, para {whole.length === 1 ? whole[0] : `${whole.slice(0, -1).join(", ")} e ${whole.at(-1)}`}.
+            </dd>
+          </div>
+        )}
       </dl>
       {accounts.length > 0 && (
         <ul className="divide-y divide-line border-t border-line" aria-label="Contas da universidade">
@@ -194,5 +204,14 @@ function HowToPay({
     </Card>
   );
 }
+
+/** The kinds of charge taken only in full, as a student reads them. */
+const WHOLE_KIND: Record<InvoiceKind, string> = {
+  propina: "as propinas",
+  matricula: "a matrícula",
+  inscricao: "a confirmação de matrícula",
+  emolumento: "os emolumentos (documentos e taxas de exame)",
+  multa: "as multas por atraso",
+};
 
 const paymentCount = (n: number) => `${n} ${n === 1 ? "pagamento" : "pagamentos"}`;

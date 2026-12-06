@@ -15,6 +15,8 @@ export type OpenCharge = {
   dueDate: string;
   outstanding: number;
   overdue: boolean;
+  /** Taken only in full: the amount is what is still owed, and can't be changed. */
+  wholeOnly: boolean;
 };
 
 const METHODS = Object.entries(PAYMENT_METHOD_LABEL) as [keyof typeof PAYMENT_METHOD_LABEL, string][];
@@ -24,7 +26,8 @@ const INTO_ACCOUNT = new Set(["transferencia", "deposito", "multicaixa_express"]
 
 /**
  * One payment for one charge. The amount starts at what is still owed on the
- * chosen charge; a smaller amount is a partial payment.
+ * chosen charge; a smaller amount is a partial payment, unless that kind of
+ * charge is taken only in full (Definições), when the amount is fixed.
  */
 export function PaymentForm({
   studentId,
@@ -88,15 +91,20 @@ export function PaymentForm({
       <div className="grid gap-4 sm:grid-cols-2">
         <FormField
           label="Valor recebido (Kz)"
-          hint={`Falta pagar ${formatKz(chosen.outstanding)}. Um valor menor fica como pagamento parcial.`}
+          hint={
+            chosen.wholeOnly
+              ? `Só se paga por inteiro: ${formatKz(chosen.outstanding)}.`
+              : `Falta pagar ${formatKz(chosen.outstanding)}. Um valor menor fica como pagamento parcial.`
+          }
         >
           <input
             name="amount"
             inputMode="decimal"
             required
-            value={amount}
+            value={chosen.wholeOnly ? kzInput(chosen.outstanding) : amount}
             onChange={(e) => setAmount(e.target.value)}
-            className="field tabular"
+            readOnly={chosen.wholeOnly}
+            className={`field tabular ${chosen.wholeOnly ? "bg-sunken text-ink-2" : ""}`}
             autoComplete="off"
           />
         </FormField>

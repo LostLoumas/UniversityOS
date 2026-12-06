@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { kzInput, maskHolderName, needsReference, parseKz } from "./finance";
+import { fullPaymentKinds, kzInput, maskHolderName, needsReference, paidInFullOnly, parseKz } from "./finance";
 
 describe("amounts typed at the counter", () => {
   it("reads kwanzas written the Angolan way and plainly", () => {
@@ -35,5 +35,15 @@ describe("the payer's name on the public receipt check", () => {
     expect(maskHolderName("Edvânia Manuel Sebastião")).toBe("Edvânia M. S.");
     expect(maskHolderName("  Nelson   capita ")).toBe("Nelson C.");
     expect(maskHolderName("Kiala")).toBe("Kiala");
+  });
+});
+
+describe("charges taken only in full", () => {
+  it("are none unless the university chooses, in a fixed order, ignoring what isn't a kind", () => {
+    expect(fullPaymentKinds(undefined)).toEqual([]);
+    expect(fullPaymentKinds({})).toEqual([]);
+    expect(fullPaymentKinds({ fullPaymentKinds: ["multa", "propina", "doacao", "propina"] })).toEqual(["propina", "multa"]);
+    expect(paidInFullOnly({ fullPaymentKinds: ["multa"] }, "multa")).toBe(true);
+    expect(paidInFullOnly({ fullPaymentKinds: ["multa"] }, "propina")).toBe(false);
   });
 });

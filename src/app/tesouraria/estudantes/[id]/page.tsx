@@ -77,6 +77,7 @@ export default async function StudentAccountPage({ params }: PageProps<"/tesoura
                 dueDate: i.dueDate,
                 outstanding: i.outstanding,
                 overdue: i.overdue,
+                wholeOnly: i.wholeOnly,
               }))}
             />
           )}

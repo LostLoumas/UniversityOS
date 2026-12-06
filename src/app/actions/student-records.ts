@@ -8,11 +8,15 @@ import {
   changeStudentStatus,
   enrolInOwedDiscipline,
   leaveOwedDiscipline,
+  leaveWithoutPrecedence,
   renewEnrolment,
+  revokePrecedenceWaiver,
+  waivePrecedence,
   StudentRecordError,
   updatePersonalData,
 } from "@/lib/dal/student-records";
 import { renewMany } from "@/lib/dal/renewal";
+import { RecursoFeeError, setResitFeeExemption } from "@/lib/dal/recurso-fees";
 import type { FormState } from "@/lib/form-state";
 import { STUDENT_COLUMNS, type Regime, type StudentRowInput, type StudentStatus } from "@/lib/registration";
 
@@ -29,6 +33,14 @@ const fail = (e: unknown): FormState => {
 function done(studentId: string, what: string): never {
   revalidatePath("/academico/estudantes");
   redirect(`/academico/estudantes/${studentId}?feito=${what}`);
+}
+
+/** Done, with something the Secretaria must read (disciplinas left out): said on the form, the page refreshed. */
+function partly(studentId: string, ok: string): FormState {
+  revalidatePath("/academico/estudantes");
+  revalidatePath(`/academico/estudantes/${studentId}`);
+  revalidatePath("/estudante", "layout");
+  return { ok, at: Date.now() };
 }
 
 export async function updatePersonalDataAction(studentId: string, _: FormState, form: FormData): Promise<FormState> {
@@ -52,11 +64,12 @@ export async function changeClassGroupAction(studentId: string, _: FormState, fo
   const viewer = await requirePermission("estudantes.registar");
   let result: Awaited<ReturnType<typeof changeClassGroup>>;
   try {
-    result = await changeClassGroup(viewer, studentId, { classGroupId: str(form, "turma") || null, regime: str(form, "regime") as Regime });
+    result = await changeClassGroup(viewer, studentId, { classGroupId: str(form, "turma") || null, regime: str(form, "regime") as Regime, reason: str(form, "motivo") });
   } catch (e) {
     return fail(e);
   }
   if (!result.changed) return { ok: "Nada mudou.", at: Date.now() };
+  if (result.leftOut) return partly(studentId, `Turma ou regime alterados. Por faltarem precedências, não ficou inscrito(a) em ${result.leftOut}. O estudante foi avisado.`);
   done(studentId, "turma-alterada");
 }
 
@@ -73,8 +86,9 @@ export async function changeStatusAction(studentId: string, _: FormState, form: 
 
 export async function renewEnrolmentAction(studentId: string, _: FormState, form: FormData): Promise<FormState> {
   const viewer = await requirePermission("estudantes.registar");
+  let result: Awaited<ReturnType<typeof renewEnrolment>>;
   try {
-    await renewEnrolment(viewer, studentId, {
+    result = await renewEnrolment(viewer, studentId, {
       yearOfStudy: Number(str(form, "ano")),
       classGroupId: str(form, "turma") || null,
       generateFees: form.get("facturas") === "on",
@@ -82,6 +96,7 @@ export async function renewEnrolmentAction(studentId: string, _: FormState, form
   } catch (e) {
     return fail(e);
   }
+  if (result.leftOut) return partly(studentId, `Matrícula renovada. Por faltarem precedências, não ficou inscrito(a) em ${result.leftOut}. O estudante foi avisado.`);
   done(studentId, "matricula-renovada");
 }
 
@@ -111,6 +126,40 @@ export async function leaveOwedAction(studentId: string, offeringId: string): Pr
   done(studentId, "disciplina-retirada");
 }
 
+/** Let the student into a disciplina without the precedências they lack, with the reason. */
+export async function waivePrecedenceAction(studentId: string, _: FormState, form: FormData): Promise<FormState> {
+  const viewer = await requirePermission("estudantes.registar");
+  try {
+    await waivePrecedence(viewer, studentId, str(form, "disciplina"), str(form, "motivo"));
+  } catch (e) {
+    return fail(e);
+  }
+  done(studentId, "precedencia-dispensada");
+}
+
+export async function revokePrecedenceWaiverAction(studentId: string, waiverId: string): Promise<FormState> {
+  const viewer = await requirePermission("estudantes.registar");
+  try {
+    await revokePrecedenceWaiver(viewer, studentId, waiverId);
+  } catch (e) {
+    return fail(e);
+  }
+  done(studentId, "dispensa-terminada");
+}
+
+/** Take the student out of a disciplina whose precedence they no longer meet. */
+export async function leaveWithoutPrecedenceAction(studentId: string, offeringId: string): Promise<FormState> {
+  const viewer = await requirePermission("estudantes.registar");
+  try {
+    await leaveWithoutPrecedence(viewer, studentId, offeringId);
+  } catch (e) {
+    return fail(e);
+  }
+  revalidatePath("/academico/horarios");
+  revalidatePath("/estudante", "layout");
+  done(studentId, "sem-precedencia-retirada");
+}
+
 /**
  * Renew the students ticked on a turma's renewal page, each with the year and
  * turma chosen on its row. Those refused are listed by name; the rest are done.
@@ -131,8 +180,11 @@ export async function renewBatchAction(_: FormState, form: FormData): Promise<Fo
   revalidatePath("/academico/estudantes", "layout");
   revalidatePath("/estudante", "layout");
   const { renewed, refused, academicYear } = result;
+  const partial = renewed.filter((r) => r.leftOut);
   const ok = renewed.length
-    ? `${renewed.length === 1 ? "1 matrícula renovada" : `${renewed.length} matrículas renovadas`} para ${academicYear}. Os estudantes foram avisados.`
+    ? `${renewed.length === 1 ? "1 matrícula renovada" : `${renewed.length} matrículas renovadas`} para ${academicYear}. Os estudantes foram avisados.${
+        partial.length ? ` Por faltarem precedências, ficaram de fora: ${partial.map((r) => `${r.name}, em ${r.leftOut}`).join(" · ")}.` : ""
+      }`
     : undefined;
   return {
     ok,
@@ -140,4 +192,34 @@ export async function renewBatchAction(_: FormState, form: FormData): Promise<Fo
     fieldErrors: refused.length ? Object.fromEntries(refused.map((r) => [r.studentId, `${r.name}: ${r.reason}`])) : undefined,
     at: Date.now(),
   };
+}
+
+/** The Secretaria exempts the student from the resit fees, or changes the reason. */
+export async function setResitFeeExemptionAction(studentId: string, _: FormState, form: FormData): Promise<FormState> {
+  const viewer = await requirePermission("estudantes.registar");
+  let result: Awaited<ReturnType<typeof setResitFeeExemption>>;
+  try {
+    result = await setResitFeeExemption(viewer, studentId, str(form, "motivo"));
+  } catch (e) {
+    if (e instanceof RecursoFeeError) return { error: e.message, at: Date.now() };
+    throw e;
+  }
+  if (!result.changed) return { ok: "Nada mudou.", at: Date.now() };
+  revalidatePath("/academico/propinas");
+  revalidatePath("/academico/pautas", "layout");
+  done(studentId, result.waived.length ? "isento-com-taxas" : "isento");
+}
+
+/** The Secretaria ends the student's exemption from the resit fees. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- bound id first, then the unused previous state
+export async function endResitFeeExemptionAction(studentId: string, _: FormState): Promise<FormState> {
+  const viewer = await requirePermission("estudantes.registar");
+  try {
+    await setResitFeeExemption(viewer, studentId, null);
+  } catch (e) {
+    if (e instanceof RecursoFeeError) return { error: e.message, at: Date.now() };
+    throw e;
+  }
+  revalidatePath("/academico/propinas");
+  done(studentId, "isencao-terminada");
 }

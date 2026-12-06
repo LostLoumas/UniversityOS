@@ -6,6 +6,7 @@ import { reviewJustificationAction } from "@/app/actions/attendance";
 import { ActionForm } from "@/components/action-form";
 import { Card, EmptyState, PageHeader, Pill, Segmented } from "@/components/ui";
 import { MarkPill } from "@/components/attendance-parts";
+import { JustificationFiles } from "@/components/justification-files";
 import { weekdayName } from "@/components/attendance-tables";
 import { hhmm, JUSTIFICATION_LABEL } from "@/lib/attendance";
 import { formatDate, formatDateTime } from "@/lib/locale";
@@ -28,7 +29,7 @@ export default async function JustificationsPage({ searchParams }: PageProps<"/a
       <PageHeader
         eyebrow="Presenças"
         title="Justificações de faltas"
-        description="Pedidos dos estudantes. Aceitar torna a falta justificada (deixa de contar); recusar exige uma explicação. O estudante é avisado em ambos os casos."
+        description="Pedidos dos estudantes, com os documentos que juntaram. Aceitar torna a falta justificada (deixa de contar); recusar exige uma explicação. O estudante é avisado em ambos os casos. Abrir um documento fica no registo de actividade."
       />
       {(decidido === "aceite" || decidido === "recusada") && (
         <p role="status" className="rise mb-4 rounded-[14px] border border-pass/20 bg-pass-soft px-4 py-3 text-[14px] font-medium text-pass">
@@ -71,6 +72,14 @@ export default async function JustificationsPage({ searchParams }: PageProps<"/a
                   </span>
                 </div>
                 <blockquote className="mt-2 border-l-2 border-line-strong pl-3 text-[14px] text-ink">“{j.reason}”</blockquote>
+                {j.files.length > 0 ? (
+                  <>
+                    <JustificationFiles files={j.files} open={mayDecide} label={`Documentos de ${j.studentName}`} />
+                    {!mayDecide && <p className="mt-1 text-[12px] text-ink-3">Os documentos abrem-se só para quem decide as justificações.</p>}
+                  </>
+                ) : (
+                  <p className="mt-2 text-[12px] text-ink-3">Sem documento no portal.</p>
+                )}
                 <p className="mt-1 text-[12px] text-ink-3">Pedido a {formatDateTime(j.requestedAt)}</p>
                 {view === "decididos" && (
                   <p className="mt-1 text-[13px] text-ink-2">

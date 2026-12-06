@@ -1,6 +1,6 @@
 import { requirePermission } from "@/lib/auth";
-import { getCalendar } from "@/lib/dal/calendar";
-import { addBreakAction, removeBreakAction } from "@/app/actions/calendar";
+import { getCalendar, getHolidayProposals } from "@/lib/dal/calendar";
+import { addBreakAction, addHolidaysAction, removeBreakAction } from "@/app/actions/calendar";
 import { ActionForm } from "@/components/action-form";
 import { FormField } from "@/components/form-field";
 import { CancelLessonForm, CancelledLessons } from "@/components/lesson-calendar";
@@ -8,6 +8,7 @@ import { Card, CardHeader, EmptyState, PageHeader, Pill } from "@/components/ui"
 import { BREAK_KIND_LABEL, breakDates } from "@/lib/calendar";
 import { formatDate, WEEKDAYS } from "@/lib/locale";
 import { weekdayOfDate } from "@/lib/timetable";
+import type { HolidayProposals } from "@/lib/dal/calendar";
 import { TimetableTabs } from "../fields";
 
 export const metadata = { title: "Calendário de aulas · Horários e provas" };
@@ -34,7 +35,16 @@ export default async function LessonCalendarPage({ searchParams }: PageProps<"/a
   const viewer = await requirePermission("horarios.gerir");
   const params = await searchParams;
   const data = await getCalendar(viewer);
-  const feito = typeof params.feito === "string" ? DONE[params.feito] : undefined;
+  const holidays = await getHolidayProposals(viewer, typeof params.ano === "string" ? params.ano : null);
+  const added = Number(params.n ?? 0);
+  const feito =
+    params.feito === "feriados"
+      ? added
+        ? `${added === 1 ? "Marcado 1 feriado" : `Marcados ${added} feriados`} sem aulas: deixam de contar como aulas por dar e de ser pedidos aos docentes.`
+        : "Esses feriados já estavam sem aulas: nada mudou."
+      : typeof params.feito === "string"
+        ? DONE[params.feito]
+        : undefined;
   const ahead = data.breaks.filter((b) => !b.past);
   const past = data.breaks.filter((b) => b.past);
 
@@ -110,6 +120,8 @@ export default async function LessonCalendarPage({ searchParams }: PageProps<"/a
             )}
           </Card>
 
+          <NationalHolidays data={holidays} formKey={data.breaks.length} />
+
           <Card>
             <CardHeader title="Aulas canceladas" subtitle="De hoje em diante, pelos docentes ou pela Secretaria." />
             {data.cancelled.length === 0 ? (
@@ -180,3 +192,90 @@ export default async function LessonCalendarPage({ searchParams }: PageProps<"/a
     </>
   );
 }
+
+/** The year's national holidays and pontes, worked out by the portal, to review and mark at once. */
+function NationalHolidays({ data, formKey }: { data: HolidayProposals; formKey: number }) {
+  const free = data.days.filter((h) => h.status === "livre");
+  const rows = data.days.map((h) => {
+    const box = data.mayMark && h.status === "livre";
+    return (
+      <li key={h.date} className={`flex items-start gap-3 py-2 ${h.status === "livre" ? "" : "text-ink-3"}`}>
+        {data.mayMark && (
+          <input
+            type="checkbox"
+            name="date"
+            value={h.date}
+            id={`feriado-${h.date}`}
+            defaultChecked={box && !h.past}
+            disabled={!box}
+            className="mt-1 size-4 shrink-0 accent-rio"
+          />
+        )}
+        <label htmlFor={`feriado-${h.date}`} className="flex min-w-0 flex-1 gap-3">
+          <span className="w-[86px] shrink-0">
+            <span className="block text-[13px] font-medium tabular">{formatDate(h.date)}</span>
+            <span className="block text-[12px] text-ink-3">{WEEKDAYS[weekdayOfDate(h.date)] || "Domingo"}</span>
+          </span>
+          <span className="min-w-0 text-[13px]">
+            {h.label}
+            {h.status === "livre" && h.past && <span className="block text-[12px] text-ink-3">Já passou: marque-o só se não houve aulas.</span>}
+            {h.note && <span className={`block text-[12px] ${h.status === "ocupado" && !h.past ? "text-fail" : "text-ink-3"}`}>{h.note}</span>}
+          </span>
+        </label>
+      </li>
+    );
+  });
+
+  return (
+    <Card>
+      <CardHeader
+        title="Feriados nacionais"
+        subtitle={
+          data.year
+            ? `${data.year.label}: ${free.length === 0 ? "todos já sem aulas" : `${free.length} por marcar`} de ${data.days.length}, com as pontes.`
+            : "Sem ano lectivo por vir."
+        }
+      />
+      <div className="px-5 pb-5">
+        {data.years.length > 1 && (
+          <form className="mb-3 flex items-end gap-2">
+            <FormField label="Ano lectivo" className="flex-1">
+              <select name="ano" defaultValue={data.year?.id} className="field">
+                {data.years.map((y) => (
+                  <option key={y.id} value={y.id}>
+                    {y.label}
+                  </option>
+                ))}
+              </select>
+            </FormField>
+            <button className="btn btn-quiet h-10">Ver</button>
+          </form>
+        )}
+        <p className="mb-2 text-[12px] text-ink-3">
+          Calculados pela lei dos feriados: as datas fixas, o Carnaval e a Sexta-feira Santa pela Páscoa, e a ponte na segunda antes de um feriado à terça ou na
+          sexta depois de um à quinta. Os feriados decretados só para um ano e os locais marcam-se à mão.
+        </p>
+        {!data.mayMark && <p className="mb-2 text-[12px] font-medium text-ink-2">{NATIONAL_ONLY_NOTE}</p>}
+        {data.year && data.mayMark && free.length > 0 ? (
+          <ActionForm
+            key={`${data.year.id}-${formKey}`}
+            action={addHolidaysAction.bind(null, data.year.id)}
+            submitLabel="Marcar os escolhidos"
+            pendingLabel="A verificar…"
+          >
+            <ul className="divide-y divide-line">{rows}</ul>
+          </ActionForm>
+        ) : free.length === 0 && data.days.length > 0 ? (
+          <details>
+            <summary className="cursor-pointer text-[13px] font-medium text-ink-2">Ver os {data.days.length} dias</summary>
+            <ul className="mt-1 divide-y divide-line">{rows}</ul>
+          </details>
+        ) : (
+          <ul className="divide-y divide-line">{rows}</ul>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+const NATIONAL_ONLY_NOTE = "Marca-os quem trabalha sem âmbito: valem para a universidade inteira.";

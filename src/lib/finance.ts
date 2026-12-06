@@ -15,6 +15,23 @@ export function invoiceStatusFor(amountCents: number, paidCents: number): Exclud
   return "pendente";
 }
 
+/** The kinds of charge, in the order the settings list them. */
+export const INVOICE_KINDS = ["propina", "matricula", "inscricao", "emolumento", "multa"] as const;
+export type InvoiceKind = (typeof INVOICE_KINDS)[number];
+
+/**
+ * The kinds of charge the Tesouraria takes only in full (Definições →
+ * Propinas): a payment on one is what is still owed, never part of it.
+ * Missing or empty = any part is accepted.
+ */
+export function fullPaymentKinds(settings: { fullPaymentKinds?: readonly string[] } | null | undefined): InvoiceKind[] {
+  const chosen = new Set(settings?.fullPaymentKinds ?? []);
+  return INVOICE_KINDS.filter((k) => chosen.has(k));
+}
+
+export const paidInFullOnly = (settings: { fullPaymentKinds?: readonly string[] } | null | undefined, kind: string) =>
+  fullPaymentKinds(settings).includes(kind as InvoiceKind);
+
 /** Every method but cash leaves a reference (talão, comprovativo): it must be entered. */
 export function needsReference(method: string) {
   return method !== "numerario";

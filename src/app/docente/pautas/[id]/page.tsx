@@ -7,6 +7,7 @@ import { Card, CardHeader, PageHeader } from "@/components/ui";
 import { AuditLog, WorkflowTrack } from "@/components/sheet-parts";
 import { RulesNote } from "@/components/grades-table";
 import { EPOCH_LABEL } from "@/lib/locale";
+import { feeOwed } from "@/lib/recurso-fee";
 import { GradeEntry } from "./grade-entry";
 
 export const metadata = { title: "Lançar notas" };
@@ -19,7 +20,7 @@ export default async function LecturerSheetPage({ params }: PageProps<"/docente/
     if (e instanceof WorkflowError) notFound();
     throw e;
   });
-  const { sheet, meta, roster, audit, scheme } = detail;
+  const { sheet, meta, roster, audit, scheme, resitFees } = detail;
   const editable = sheet.status === "rascunho" || sheet.status === "devolvida";
   const rosterRows = roster.map((r) => ({
     studentId: r.studentId,
@@ -31,6 +32,9 @@ export default async function LecturerSheetPage({ params }: PageProps<"/docente/
     excludedForAbsence: r.excludedForAbsence,
     attendanceRate: r.attendanceRate,
     admittedDespiteAbsences: r.admittedDespiteAbsences,
+    feeOwed: Boolean(resitFees?.fees.get(r.studentId) && feeOwed(resitFees.fees.get(r.studentId)!.state)),
+    // Required first, and nothing entered yet: only the absence until the student pays.
+    examLocked: Boolean(resitFees?.required && resitFees.fees.get(r.studentId) && feeOwed(resitFees.fees.get(r.studentId)!.state) && r.grade?.exam == null),
   }));
   const excludedCount = roster.filter((r) => r.excludedForAbsence).length;
   // Remount the form whenever saved data changes on the server.

@@ -3,7 +3,10 @@ import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { requireRole } from "@/lib/auth";
 import { getMyOfferingAttendance } from "@/lib/dal/attendance";
-import { requestJustificationAction } from "@/app/actions/attendance";
+import { addJustificationFilesAction, removeJustificationFileAction, requestJustificationAction } from "@/app/actions/attendance";
+import { DocumentPicker } from "@/components/document-picker";
+import { JustificationFiles } from "@/components/justification-files";
+import { MAX_FILES } from "@/lib/uploads";
 import { ActionForm } from "@/components/action-form";
 import { Card, CardHeader, EmptyState, PageHeader, Pill } from "@/components/ui";
 import { CountsLine, MarkPill, RateBar, RateFigure, StandingPill } from "@/components/attendance-parts";
@@ -91,6 +94,7 @@ export default async function MyOfferingAttendancePage({ params }: PageProps<"/e
                       {l.endsAt && `–${hhmm(l.endsAt)}`} · {l.kind === "pratica" ? "Prática" : "Teórica"}
                       {l.topic && <> · {l.topic}</>}
                     </p>
+                    {l.fromClass && <p className="mt-1 text-[12px] font-semibold text-rio">Na turma {l.fromClass}, antes de mudar de turma</p>}
                     {l.note && <p className="mt-1 text-[13px] text-ink-2">Observação do docente: {l.note}</p>}
                   </div>
                   <MarkPill status={l.status} />
@@ -106,6 +110,39 @@ export default async function MyOfferingAttendancePage({ params }: PageProps<"/e
                       <span className="text-ink-3">enviado {formatDateTime(l.request.requestedAt)}</span>
                     </p>
                     <p className="mt-1 text-ink-2">“{l.request.reason}”</p>
+                    <JustificationFiles
+                      files={l.request.files}
+                      after={
+                        l.request.status === "pendente"
+                          ? (f) => (
+                              <ActionForm
+                                action={removeJustificationFileAction.bind(null, f.id)}
+                                submitLabel="Retirar"
+                                pendingLabel="A retirar…"
+                                variant="quiet"
+                                confirm={`Retirar ${f.fileName} do pedido?`}
+                                footerClassName="[&_.btn]:h-7 [&_.btn]:rounded-lg [&_.btn]:px-2.5 [&_.btn]:text-[12px]"
+                              />
+                            )
+                          : undefined
+                      }
+                    />
+                    {l.request.status === "pendente" && l.request.files.length < MAX_FILES && (
+                      <details className="mt-2">
+                        <summary className="cursor-pointer text-[13px] font-semibold text-rio hover:text-rio-deep">
+                          {l.request.files.length ? "Juntar outro documento" : "Juntar um documento ao pedido"}
+                        </summary>
+                        <ActionForm
+                          action={addJustificationFilesAction.bind(null, l.request.id)}
+                          submitLabel="Juntar ao pedido"
+                          pendingLabel="A enviar…"
+                          resetOnSuccess
+                          className="mt-2 grid gap-3"
+                        >
+                          <DocumentPicker room={MAX_FILES - l.request.files.length} label="Documento" />
+                        </ActionForm>
+                      </details>
+                    )}
                     {l.request.reviewNote && <p className="mt-1 text-ink-2">Resposta da Secretaria: {l.request.reviewNote}</p>}
                   </div>
                 )}
@@ -130,10 +167,10 @@ export default async function MyOfferingAttendancePage({ params }: PageProps<"/e
                           maxLength={1000}
                           rows={3}
                           className="field h-auto min-h-20 py-2"
-                          placeholder="Ex.: consulta médica; levo a declaração à Secretaria."
+                          placeholder="Ex.: consulta médica no centro de saúde."
                         />
-                        <span className="mt-1 block text-[12px] text-ink-3">Se tem um documento (atestado, declaração), entregue-o na Secretaria.</span>
                       </label>
+                      <DocumentPicker room={MAX_FILES} />
                     </ActionForm>
                   </details>
                 )}

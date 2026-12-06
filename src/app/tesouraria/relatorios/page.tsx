@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 import { Download, Printer } from "lucide-react";
 import { requirePermission } from "@/lib/auth";
-import { treasuryReport, type ReportLine } from "@/lib/dal/treasury-reports";
+import { treasuryReport, type Comparison, type ReportLine, type YearTotals } from "@/lib/dal/treasury-reports";
 import { Card, CardHeader, EmptyState, PageHeader, Stat } from "@/components/ui";
 import { PrintButton } from "@/components/print-button";
-import { formatDate, formatKz, formatMonth, INVOICE_KIND_LABEL } from "@/lib/locale";
+import { formatDate, formatKz, formatMonth, INVOICE_KIND_LABEL, ordinalYear } from "@/lib/locale";
 
 export const metadata = { title: "Relatórios · Tesouraria" };
 
@@ -25,7 +25,7 @@ export default async function TreasuryReportsPage({ searchParams }: PageProps<"/
       <PageHeader
         eyebrow="Tesouraria"
         title="Relatórios"
-        description={`As cobranças de um ano lectivo, por mês, por curso e por tipo, a ${formatDate(today)}. Pagamentos anulados não contam; cobranças anuladas aparecem à parte.`}
+        description={`As cobranças de um ano lectivo, por mês, por turma, por curso e por tipo, e o ano anterior ao lado, a ${formatDate(today)}. Pagamentos anulados não contam; cobranças anuladas aparecem à parte.`}
         actions={
           total && (
             <PrintButton className="btn btn-quiet">
@@ -94,6 +94,8 @@ export default async function TreasuryReportsPage({ searchParams }: PageProps<"/
             </div>
           </Card>
 
+          {r.comparison && <CompareCard year={year!.label} total={total} comparison={r.comparison} today={today} csv={`/tesouraria/relatorios/csv${query}${query ? "&" : "?"}vista=comparacao`} />}
+
           <Card className="mb-4">
             <CardHeader
               title="Por mês"
@@ -117,6 +119,38 @@ export default async function TreasuryReportsPage({ searchParams }: PageProps<"/
                 </span>,
               ])}
               foot={["Total", formatKz(total.chargedCents), formatKz(total.paidCents), <Bar key="b" line={total} />, formatKz(total.owedCents), <Overdue key="o" cents={total.overdueCents} />, formatKz(total.finesCents), formatKz(total.receivedCents)]}
+            />
+          </Card>
+
+          <Card className="mb-4">
+            <CardHeader
+              title="Por turma"
+              subtitle="A turma de cada estudante nesse ano: a sua, se for desse ano; senão, aquela em que fez mais disciplinas."
+              action={<CsvLink href={`/tesouraria/relatorios/csv${query}${query ? "&" : "?"}vista=turmas`} />}
+            />
+            <Table
+              head={["Turma", "Estudantes", "Lançado", "Pago", "", "Em dívida", "Em atraso", "Multas"]}
+              rows={r.byTurma.map((t) => [
+                t.code ? (
+                  <span key="t">
+                    <span className="font-mono font-medium">{t.code}</span>
+                    <span className="block text-[12px] text-ink-3">
+                      {t.course} · {ordinalYear(t.yearOfStudy!)}
+                    </span>
+                  </span>
+                ) : (
+                  <span key="t" className="text-ink-2">
+                    Sem turma
+                  </span>
+                ),
+                t.students,
+                formatKz(t.chargedCents),
+                formatKz(t.paidCents),
+                <Bar key="b" line={t} />,
+                formatKz(t.owedCents),
+                <Overdue key="o" cents={t.overdueCents} />,
+                formatKz(t.finesCents),
+              ])}
             />
           </Card>
 
@@ -156,6 +190,68 @@ export default async function TreasuryReportsPage({ searchParams }: PageProps<"/
         </>
       )}
     </>
+  );
+}
+
+/** "+12 %" against the earlier figure; a dash when there was nothing then. */
+function change(now: number, then: number) {
+  if (then === 0) return now === 0 ? "=" : "—";
+  const pct = Math.round(((now - then) / then) * 100);
+  return pct === 0 ? "=" : `${pct > 0 ? "+" : "−"}${Math.abs(pct)} %`;
+}
+
+/** The share paid, in points: "+5 p.p.". */
+function points(now: YearTotals, then: YearTotals) {
+  if (now.chargedCents === 0 || then.chargedCents === 0) return "—";
+  const d = Math.round(((now.paidCents / now.chargedCents) * 100 - (then.paidCents / then.chargedCents) * 100) * 10) / 10;
+  return d === 0 ? "=" : `${d > 0 ? "+" : "−"}${String(Math.abs(d)).replace(".", ",")} p.p.`;
+}
+
+/**
+ * This year next to the one before: as it stood on the same date a year ago
+ * while this one is under way (the fair comparison), and as it stands.
+ */
+function CompareCard({ year, total, comparison, today, csv }: { year: string; total: YearTotals; comparison: Comparison; today: string; csv: string }) {
+  const { previous, atDate, previousAtDate, previousNow } = comparison;
+  const base = previousAtDate ?? previousNow;
+  const rows: [string, (t: YearTotals) => ReactNode, (a: YearTotals, b: YearTotals) => string][] = [
+    ["Lançado", (t) => formatKz(t.chargedCents), (a, b) => change(a.chargedCents, b.chargedCents)],
+    ["Pago", (t) => formatKz(t.paidCents), (a, b) => change(a.paidCents, b.paidCents)],
+    ["Pago (%)", (t) => rate(t), points],
+    ["Em dívida", (t) => formatKz(t.owedCents), (a, b) => change(a.owedCents, b.owedCents)],
+    ["Em atraso", (t) => <Overdue cents={t.overdueCents} />, (a, b) => change(a.overdueCents, b.overdueCents)],
+    ["Multas por atraso", (t) => formatKz(t.finesCents), (a, b) => change(a.finesCents, b.finesCents)],
+    ["Recebido", (t) => formatKz(t.receivedCents), (a, b) => change(a.receivedCents, b.receivedCents)],
+    ["Estudantes", (t) => t.students, (a, b) => change(a.students, b.students)],
+  ];
+  return (
+    <Card className="mb-4">
+      <CardHeader
+        title={`Comparação com ${previous.label}`}
+        subtitle={
+          atDate
+            ? `${previous.label} a ${formatDate(atDate)}, um ano antes de hoje: as cobranças lançadas, os pagamentos, as anulações e os prazos até esse dia. A diferença é contra essa data.`
+            : `Os dois anos como estão a ${formatDate(today)}.`
+        }
+        action={<CsvLink href={csv} />}
+      />
+      <Table
+        head={["Indicador", `${year}`, ...(atDate ? [`${previous.label} a ${formatDate(atDate)}`] : []), `${previous.label} hoje`, "Diferença"]}
+        rows={rows.map(([label, show, diff]) => [
+          <span key="l" className="font-medium">
+            {label}
+          </span>,
+          show(total),
+          ...(previousAtDate ? [show(previousAtDate)] : []),
+          <span key="n" className="text-ink-2">
+            {show(previousNow)}
+          </span>,
+          <span key="d" className="text-ink-2">
+            {diff(total, base)}
+          </span>,
+        ])}
+      />
+    </Card>
   );
 }
 

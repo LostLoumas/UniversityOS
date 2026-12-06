@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { formatReceiptNumber } from "@/lib/finance";
@@ -213,6 +213,43 @@ describe("recording payments", () => {
     const refused = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
     expect(refused.reason.message).toMatch(/já está paga/);
     expect((await invoice(inv.id)).status).toBe("paga");
+  });
+});
+
+describe("charges taken only in full", () => {
+  async function wholeOnly(kinds: string[] | null) {
+    const db = await getDb();
+    await db
+      .update(schema.institutions)
+      .set({ settings: kinds ? sql`settings || ${JSON.stringify({ fullPaymentKinds: kinds })}::jsonb` : sql`settings - 'fullPaymentKinds'` })
+      .where(eq(schema.institutions.id, student.tenantId));
+  }
+
+  it("refuses part of a propina when propinas are taken in full, takes the rest of one paid in part, and leaves other kinds alone", async () => {
+    const before = await newCharge(10_000_00);
+    await recordPayment(cashier, { invoiceId: before.id, amountCents: 4_000_00, method: "numerario" }, NOW);
+    await wholeOnly(["propina"]);
+    try {
+      const fresh = await newCharge(10_000_00);
+      await rejects(recordPayment(cashier, { invoiceId: fresh.id, amountCents: 5_000_00, method: "numerario" }, NOW), /só se paga por inteiro: registe 10\s000,00\sKz/);
+      expect((await invoice(fresh.id)).status).toBe("pendente");
+      // Paid in part before the rule: the rest, in one go.
+      await rejects(recordPayment(cashier, { invoiceId: before.id, amountCents: 1_000_00, method: "numerario" }, NOW), /registe 6\s000,00\sKz/);
+      await recordPayment(cashier, { invoiceId: before.id, amountCents: 6_000_00, method: "numerario" }, NOW);
+      expect((await invoice(before.id)).status).toBe("paga");
+      await recordPayment(cashier, { invoiceId: fresh.id, amountCents: 10_000_00, method: "numerario" }, NOW);
+      expect((await invoice(fresh.id)).status).toBe("paga");
+      // An emolumento still takes part.
+      const fee = await newCharge(2_000_00, { kind: "emolumento" });
+      await recordPayment(cashier, { invoiceId: fee.id, amountCents: 500_00, method: "numerario" }, NOW);
+      expect((await invoice(fee.id)).status).toBe("parcial");
+      // The account says which charges are taken in full.
+      const account = (await getStudentAccount(cashier, student.id, NOW))!;
+      expect(account.open.find((i) => i.id === fee.id)!.wholeOnly).toBe(false);
+      expect(account.open.filter((i) => i.kind === "propina").every((i) => i.wholeOnly)).toBe(true);
+    } finally {
+      await wholeOnly(null);
+    }
   });
 });
 

@@ -7,9 +7,14 @@ import { Pill } from "@/components/ui";
 import {
   changeClassGroupAction,
   changeStatusAction,
+  endResitFeeExemptionAction,
   enrolOwedAction,
   leaveOwedAction,
+  leaveWithoutPrecedenceAction,
+  revokePrecedenceWaiverAction,
+  waivePrecedenceAction,
   renewEnrolmentAction,
+  setResitFeeExemptionAction,
   updatePersonalDataAction,
 } from "@/app/actions/student-records";
 
@@ -101,24 +106,58 @@ export function TurmaForm({
   classGroupId,
   regime,
   yearOfStudy,
+  recorded,
 }: {
   studentId: string;
   groups: Group[];
   classGroupId: string | null;
   regime: Regime;
   yearOfStudy: number;
+  /** Disciplinas of the current turma with marks or attendance; closed ones stay with the turma. */
+  recorded: { discipline: string; lessons: number; graded: boolean; closed: boolean }[];
 }) {
   const options = groups.filter((g) => g.yearOfStudy === yearOfStudy);
+  const carried = recorded.filter((r) => !r.closed);
+  const staying = recorded.filter((r) => r.closed);
   return (
     <ActionForm
       action={changeClassGroupAction.bind(null, studentId)}
       submitLabel="Mudar"
       pendingLabel="A mudar…"
-      confirm="As disciplinas do estudante passam a ser as da nova turma. Continuar?"
-      fieldLabels={{ turma: "Turma", regime: "Regime" }}
+      confirm={
+        carried.length
+          ? "As disciplinas do estudante passam a ser as da nova turma, e as notas e presenças já registadas vão com ele. Os docentes são avisados. Continuar?"
+          : "As disciplinas do estudante passam a ser as da nova turma. Continuar?"
+      }
+      fieldLabels={{ turma: "Turma", regime: "Regime", motivo: "Motivo" }}
       className="grid gap-4 sm:grid-cols-2"
       footerClassName="sm:col-span-2"
     >
+      {recorded.length > 0 && (
+        <div className="rounded-xl bg-sunken px-4 py-3 text-[13px] text-ink-2 sm:col-span-2">
+          {carried.length > 0 && (
+            <>
+              <p className="font-semibold text-ink">Passam para a nova turma, na mesma disciplina:</p>
+              <ul className="mt-1 list-disc pl-5">
+                {carried.map((r) => (
+                  <li key={r.discipline}>
+                    {r.discipline}: {r.lessons} {r.lessons === 1 ? "aula registada" : "aulas registadas"}
+                    {r.graded && ", notas lançadas"}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {staying.length > 0 && (
+            <p className={carried.length ? "mt-2" : ""}>
+              Ficam com esta turma, por a pauta estar fechada: {staying.map((r) => r.discipline).join(", ")}.
+            </p>
+          )}
+          <p className="mt-2 text-[12px] text-ink-3">
+            Só se muda para uma turma que tenha as mesmas disciplinas ainda em lançamento; uma pauta submetida tem de ser validada ou devolvida primeiro.
+          </p>
+        </div>
+      )}
       <FormField label="Turma" hint={`Turmas do ${ordinalYear(yearOfStudy)} do curso. As disciplinas e o horário passam a ser os da turma.`}>
         <select name="turma" defaultValue={classGroupId ?? ""} className="field">
           <option value="">Sem turma</option>
@@ -137,6 +176,14 @@ export function TurmaForm({
             </option>
           ))}
         </select>
+      </FormField>
+      <FormField
+        label="Motivo"
+        required={carried.length > 0}
+        hint={carried.length ? "Fica no registo das pautas e é enviado aos docentes das duas turmas." : "Fica no registo do estudante."}
+        className="sm:col-span-2"
+      >
+        <textarea name="motivo" required={carried.length > 0} minLength={carried.length ? 5 : undefined} maxLength={300} rows={2} className="field h-auto py-2" />
       </FormField>
     </ActionForm>
   );
@@ -249,7 +296,7 @@ export function RenewForm({
   );
 }
 
-type OwedChoice = { id: string; discipline: string; code: string; yearOfStudy: number; classCode: string; semester: string };
+type OwedChoice = { id: string; discipline: string; code: string; yearOfStudy: number; classCode: string; semester: string; missing: { name: string; code: string }[] | null };
 
 /** A disciplina still owed from an earlier year, taken this year with another turma. */
 export function EnrolOwedForm({ studentId, choices }: { studentId: string; choices: OwedChoice[] }) {
@@ -261,16 +308,100 @@ export function EnrolOwedForm({ studentId, choices }: { studentId: string; choic
       fieldLabels={{ disciplina: "Disciplina" }}
       className="grid gap-3"
     >
-      <FormField label="Disciplina" hint="De anos anteriores, ainda sem aprovação, aberta este ano noutra turma. O estudante é avisado.">
-        <select name="disciplina" required className="field">
+      <FormField
+        label="Disciplina"
+        hint="De anos anteriores, ainda sem aprovação, aberta este ano noutra turma. Uma disciplina cujas precedências o estudante não fez nem está a fazer não pode ser escolhida. O estudante é avisado."
+      >
+        <select name="disciplina" required className="field" defaultValue={choices.find((o) => !o.missing)?.id ?? ""}>
+          {choices.every((o) => o.missing) && (
+            <option value="" disabled>
+              Nenhuma disponível: faltam precedências
+            </option>
+          )}
           {choices.map((o) => (
-            <option key={o.id} value={o.id}>
+            <option key={o.id} value={o.id} disabled={!!o.missing}>
               {o.discipline} ({o.code}) · turma {o.classCode} · {o.semester}
+              {o.missing ? ` · falta ${o.missing.map((m) => m.code).join(", ")}` : ""}
             </option>
           ))}
         </select>
       </FormField>
     </ActionForm>
+  );
+}
+
+type Waivable = { disciplineId: string; discipline: string; code: string; missing: { code: string }[] };
+
+/** Let the student into a disciplina without the precedências they lack, with the reason. */
+export function WaivePrecedenceForm({ studentId, waivable }: { studentId: string; waivable: Waivable[] }) {
+  return (
+    <ActionForm
+      action={waivePrecedenceAction.bind(null, studentId)}
+      submitLabel="Dispensar"
+      pendingLabel="A dispensar…"
+      variant="quiet"
+      confirm="Dispensar o estudante das precedências desta disciplina? Pode ser inscrito(a) nela e deixa de ser assinalado(a). O estudante é avisado com o motivo."
+      fieldLabels={{ disciplina: "Disciplina", motivo: "Motivo da dispensa" }}
+      resetOnSuccess
+      className="grid gap-3"
+    >
+      <FormField label="Disciplina">
+        <select name="disciplina" required className="field">
+          {waivable.map((w) => (
+            <option key={w.disciplineId} value={w.disciplineId}>
+              {w.discipline} ({w.code}) · falta {w.missing.map((m) => m.code).join(", ")}
+            </option>
+          ))}
+        </select>
+      </FormField>
+      <FormField label="Motivo da dispensa" hint="Fica no registo e é enviado ao estudante.">
+        <textarea name="motivo" required minLength={5} maxLength={300} rows={2} className="field" placeholder="Ex.: equivalência a Estatística da universidade de origem, despacho n.º 8/2026" />
+      </FormField>
+    </ActionForm>
+  );
+}
+
+/** End a dispensa. */
+export function RevokeWaiverForm({ studentId, waiverId, discipline }: { studentId: string; waiverId: string; discipline: string }) {
+  return (
+    <ActionForm
+      action={revokePrecedenceWaiverAction.bind(null, studentId, waiverId)}
+      submitLabel="Terminar"
+      pendingLabel="A terminar…"
+      variant="danger"
+      confirm={`Terminar a dispensa em ${discipline}? As precedências voltam a contar: se o estudante já a frequenta, continua, mas fica assinalado(a). O estudante é avisado.`}
+      footerClassName="[&_.btn]:h-8 [&_.btn]:px-3 [&_.btn]:text-[13px]"
+    />
+  );
+}
+
+/** Put the student in a disciplina of their own turma they were left out of. */
+export function EnrolLeftOutForm({ studentId, offeringId, discipline }: { studentId: string; offeringId: string; discipline: string }) {
+  return (
+    <ActionForm
+      action={enrolOwedAction.bind(null, studentId)}
+      submitLabel="Inscrever"
+      pendingLabel="A inscrever…"
+      variant="quiet"
+      confirm={`Inscrever o estudante em ${discipline}, com a turma dele? As aulas e as provas entram no horário, e o estudante é avisado.`}
+      footerClassName="[&_.btn]:h-8 [&_.btn]:px-3 [&_.btn]:text-[13px]"
+    >
+      <input type="hidden" name="disciplina" value={offeringId} />
+    </ActionForm>
+  );
+}
+
+/** Take the student out of a disciplina whose precedence they no longer meet. */
+export function LeaveWithoutPrecedenceForm({ studentId, offeringId, discipline }: { studentId: string; offeringId: string; discipline: string }) {
+  return (
+    <ActionForm
+      action={leaveWithoutPrecedenceAction.bind(null, studentId, offeringId)}
+      submitLabel="Retirar da disciplina"
+      pendingLabel="A retirar…"
+      variant="danger"
+      confirm={`Retirar o estudante de ${discipline}? As aulas e as provas saem do horário dele, e é avisado do motivo.`}
+      footerClassName="[&_.btn]:h-8 [&_.btn]:px-3 [&_.btn]:text-[13px]"
+    />
   );
 }
 
@@ -284,5 +415,35 @@ export function LeaveOwedForm({ studentId, offeringId, discipline }: { studentId
       variant="danger"
       confirm={`Retirar o estudante de ${discipline}? As aulas e as provas saem do horário dele.`}
     />
+  );
+}
+
+/** Exempting the student from the resit fees, with the reason; or ending the exemption. */
+export function ResitExemptionForm({ studentId, exempt }: { studentId: string; exempt: boolean }) {
+  if (exempt) {
+    return (
+      <ActionForm
+        action={endResitFeeExemptionAction.bind(null, studentId)}
+        submitLabel="Terminar a isenção"
+        pendingLabel="A terminar…"
+        variant="quiet"
+        confirm="Terminar a isenção? Nas próximas admissões a recurso ou à época especial, as taxas são cobradas. As já isentas continuam isentas. O estudante é avisado."
+      />
+    );
+  }
+  return (
+    <ActionForm
+      action={setResitFeeExemptionAction.bind(null, studentId)}
+      submitLabel="Isentar das taxas"
+      pendingLabel="A isentar…"
+      variant="quiet"
+      confirm="Isentar o estudante das taxas de recurso e da época especial? As que tem por pagar em pautas ainda não publicadas são anuladas. O estudante é avisado com o motivo."
+      fieldLabels={{ motivo: "Motivo da isenção" }}
+      className="grid gap-3"
+    >
+      <FormField label="Motivo da isenção" hint="Fica no registo e é enviado ao estudante.">
+        <textarea name="motivo" required minLength={5} maxLength={300} rows={2} className="field" placeholder="Ex.: bolseiro(a) da instituição, despacho n.º 12/2026" />
+      </FormField>
+    </ActionForm>
   );
 }

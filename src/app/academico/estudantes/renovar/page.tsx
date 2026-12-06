@@ -5,6 +5,7 @@ import { requirePermission } from "@/lib/auth";
 import { getRenewalBatch, listRenewalGroups } from "@/lib/dal/renewal";
 import { Card, CardHeader, EmptyState, PageHeader } from "@/components/ui";
 import { ordinalYear } from "@/lib/locale";
+import { ruleText } from "@/lib/progression";
 import { RenewBatch } from "./renew-batch";
 
 export const metadata = { title: "Renovar matrículas · Área Académica" };
@@ -72,14 +73,14 @@ export default async function RenewPage({ searchParams }: PageProps<"/academico/
 async function Batch({ viewer, group }: { viewer: Parameters<typeof getRenewalBatch>[0]; group: Parameters<typeof getRenewalBatch>[1] }) {
   const batch = await getRenewalBatch(viewer, group);
   if (!batch) notFound();
-  const { academicYear, course, label, students, classGroups, hasFeePlan, maxOwed, durationYears } = batch;
+  const { academicYear, course, label, students, classGroups, hasFeePlan, rule, durationYears } = batch;
   return (
     <>
       <Back href="/academico/estudantes/renovar" label="Renovar matrículas" />
       <PageHeader
         eyebrow={course ? `${course.name} · matrículas de ${academicYear}` : `Matrículas de ${academicYear}`}
         title={label ?? "Renovar matrículas"}
-        description={`O ano sugerido conta as disciplinas do plano até ao ano do estudante: em atraso (fez e não teve aprovação em nenhuma época) e sem nota publicada. Transita com ${maxOwed === 0 ? "todas aprovadas" : `até ${maxOwed === 1 ? "1 disciplina" : `${maxOwed} disciplinas`} em atraso`} (em Definições). Os casos a confirmar ficam por escolher.`}
+        description={`O ano sugerido conta as disciplinas do plano até ao ano do estudante${rule.by === "disciplinas" ? "" : ", com os seus créditos"}: em atraso (fez e não teve aprovação em nenhuma época) e sem nota publicada. ${ruleText(rule)} (em Definições). Os casos a confirmar ficam por escolher.`}
       />
       {course && classGroups.length === 0 && (
         <p className="mb-4 rounded-[14px] border border-warn/20 bg-warn-soft px-4 py-3 text-[14px] text-ink">
@@ -98,7 +99,7 @@ async function Batch({ viewer, group }: { viewer: Parameters<typeof getRenewalBa
             </Link>
           </EmptyState>
         ) : (
-          <RenewBatch students={students} groups={classGroups} durationYears={durationYears} academicYear={academicYear} hasFeePlan={hasFeePlan} />
+          <RenewBatch students={students} groups={classGroups} showCredits={rule.by !== "disciplinas"} durationYears={durationYears} academicYear={academicYear} hasFeePlan={hasFeePlan} />
         )}
       </Card>
     </>

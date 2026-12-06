@@ -8,6 +8,8 @@ import {
   AttendanceError,
   createLesson,
   discardDraftLesson,
+  addJustificationFiles,
+  removeJustificationFile,
   requestJustification,
   reviewJustification,
   saveRollCall,
@@ -125,12 +127,41 @@ export async function saveRollCallAction(sessionId: string, input: unknown): Pro
 export async function requestJustificationAction(recordId: string, _: FormState, form: FormData): Promise<FormState> {
   const viewer = await requireRole("student");
   try {
-    await requestJustification(viewer, recordId, str(form, "reason"));
+    await requestJustification(viewer, recordId, str(form, "reason"), files(form));
   } catch (e) {
     return fail(e);
   }
   refresh();
   return { ok: "Pedido enviado à Secretaria. Será avisado da decisão.", at: Date.now() };
+}
+
+/** The documents chosen in the form's file input. */
+const files = (form: FormData) => form.getAll("documentos").filter((f): f is File => f instanceof File);
+
+/** The student adds documents to a request the Secretaria hasn't decided yet. */
+export async function addJustificationFilesAction(justificationId: string, _: FormState, form: FormData): Promise<FormState> {
+  const viewer = await requireRole("student");
+  let added: number;
+  try {
+    added = await addJustificationFiles(viewer, justificationId, files(form));
+  } catch (e) {
+    return fail(e);
+  }
+  refresh();
+  return { ok: added === 1 ? "Documento juntado ao pedido." : `${added} documentos juntados ao pedido.`, at: Date.now() };
+}
+
+/** The student takes a document back from a request the Secretaria hasn't decided yet. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- bound id first, then the unused previous state
+export async function removeJustificationFileAction(fileId: string, _: FormState): Promise<FormState> {
+  const viewer = await requireRole("student");
+  try {
+    await removeJustificationFile(viewer, fileId);
+  } catch (e) {
+    return fail(e);
+  }
+  refresh();
+  return { ok: "Documento retirado.", at: Date.now() };
 }
 
 export async function reviewJustificationAction(justificationId: string, _: FormState, form: FormData): Promise<FormState> {

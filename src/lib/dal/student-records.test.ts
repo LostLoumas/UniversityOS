@@ -1,8 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { validateStudentRow } from "@/lib/registration";
+import { getMyOfferingAttendance, getOfferingAttendance } from "./attendance";
 import { getRegistrationContext, listStudents, registerStudents, STUDENTS_PER_PAGE } from "./registration";
 import {
   changeClassGroup,
@@ -80,6 +81,20 @@ async function currentPersonal(studentId: string) {
     morada: u.street ?? "",
     userId: u.id,
   };
+}
+
+/** A turma's offerings this year by disciplina code, with their época normal pauta. */
+async function offeringsOf(code: string) {
+  const db = await getDb();
+  const rows = await db
+    .select({ id: schema.offerings.id, code: schema.disciplines.code, discipline: schema.disciplines.name, sheetId: schema.gradeSheets.id })
+    .from(schema.offerings)
+    .innerJoin(schema.classGroups, eq(schema.classGroups.id, schema.offerings.classGroupId))
+    .innerJoin(schema.disciplines, eq(schema.disciplines.id, schema.offerings.disciplineId))
+    .innerJoin(schema.semesters, eq(schema.semesters.id, schema.offerings.semesterId))
+    .innerJoin(schema.gradeSheets, and(eq(schema.gradeSheets.offeringId, schema.offerings.id), eq(schema.gradeSheets.epoch, "normal")))
+    .where(and(eq(schema.classGroups.code, code), eq(schema.semesters.isCurrent, true)));
+  return new Map(rows.map((r) => [r.code, r]));
 }
 
 beforeAll(async () => {
@@ -166,7 +181,116 @@ describe("changing turma", () => {
     await expect(changeClassGroup(secretaria, id, { classGroupId: second.id, regime: "regular" })).rejects.toThrow(/2\.º ano/);
   });
 
-  it("is refused while the old turma holds the student's grades or attendance", async () => {
+  it("carries grades, attendance and an exam admission to the new turma, with a reason, and tells both docentes", async () => {
+    const db = await getDb();
+    const id = await register("EI1-M1");
+    const day = await offeringsOf("EI1-M1");
+    const night = await offeringsOf("EI1-N1");
+    const from = day.get("EI101")!;
+    const to = night.get("EI101")!;
+
+    // Two lessons and a mark in EI101 with the day turma, and an admission to the exam.
+    for (const [date, status] of [["2026-10-12", "presente"], ["2026-10-19", "falta"]] as const) {
+      const [lesson] = await db
+        .insert(schema.attendanceSessions)
+        .values({ tenantId: secretaria.tenantId, offeringId: from.id, sessionDate: date, startsAt: "08:00", status: "submetida", submittedAt: new Date() })
+        .returning();
+      await db.insert(schema.attendanceRecords).values({ tenantId: secretaria.tenantId, sessionId: lesson.id, offeringId: from.id, studentId: id, sessionDate: date, status });
+    }
+    const [grade] = await db
+      .insert(schema.grades)
+      .values({ tenantId: secretaria.tenantId, gradeSheetId: from.sheetId, studentId: id, continuous: 13 })
+      .returning();
+    await db.insert(schema.examAdmissions).values({ tenantId: secretaria.tenantId, offeringId: from.id, studentId: id, reason: "Doença comprovada", grantedBy: secretaria.userId });
+
+    // What the Secretaria sees before changing.
+    const ctx = await getStudentEditContext(secretaria, id);
+    expect(ctx!.recorded).toEqual([{ discipline: from.discipline, lessons: 2, graded: true, closed: false }]);
+
+    const [nightGroup] = await db.select().from(schema.classGroups).where(eq(schema.classGroups.code, "EI1-N1"));
+    const noReason = await changeClassGroup(secretaria, id, { classGroupId: nightGroup.id, regime: "pos_laboral" }).catch((e) => e);
+    expect(noReason.fieldErrors.motivo).toMatch(/motivo/);
+
+    const r = await changeClassGroup(secretaria, id, { classGroupId: nightGroup.id, regime: "pos_laboral", reason: "Começou a trabalhar de manhã" });
+    expect(r.changed).toBe(true);
+
+    const marks = await db.select().from(schema.attendanceRecords).where(eq(schema.attendanceRecords.studentId, id));
+    expect(marks.map((m) => m.offeringId)).toEqual([to.id, to.id]);
+    const [moved] = await db.select().from(schema.grades).where(eq(schema.grades.id, grade.id));
+    expect(moved.gradeSheetId).toBe(to.sheetId);
+    expect(moved.continuous).toBe(13);
+    const trail = await db.select().from(schema.gradeAuditLog).where(eq(schema.gradeAuditLog.gradeId, grade.id));
+    expect(trail.map((e) => [e.gradeSheetId, e.action, e.oldValue, e.newValue, e.reason])).toEqual(
+      expect.arrayContaining([
+        [from.sheetId, "transferencia", "EI1-M1", "EI1-N1", "Começou a trabalhar de manhã"],
+        [to.sheetId, "transferencia", "EI1-M1", "EI1-N1", "Começou a trabalhar de manhã"],
+      ]),
+    );
+    // The student sees both lessons under the night turma's EI101, marked as the day turma's; the roster counts them.
+    const [me] = await db.select({ u: schema.users }).from(schema.students).innerJoin(schema.users, eq(schema.users.id, schema.students.userId)).where(eq(schema.students.id, id));
+    const mine = await getMyOfferingAttendance({ userId: me.u.id, tenantId: me.u.tenantId, role: me.u.role, fullName: me.u.fullName, email: me.u.email }, to.id);
+    expect(mine!.lessons.map((l) => [l.sessionDate, l.status, l.fromClass])).toEqual([
+      ["2026-10-19", "falta", "EI1-M1"],
+      ["2026-10-12", "presente", "EI1-M1"],
+    ]);
+    expect(mine!.summary.total).toBe(2);
+    const roll = await getOfferingAttendance(secretaria, to.id);
+    expect(roll!.roster.find((x) => x.studentId === id)!.carried).toEqual({ lessons: 2, from: ["EI1-M1"] });
+
+    const [admission] = await db.select().from(schema.examAdmissions).where(eq(schema.examAdmissions.studentId, id));
+    expect(admission.offeringId).toBe(to.id);
+
+    const enrolled = await db.select({ offeringId: schema.offeringEnrollments.offeringId }).from(schema.offeringEnrollments).where(eq(schema.offeringEnrollments.studentId, id));
+    expect(enrolled.map((e) => e.offeringId).sort()).toEqual([...night.values()].map((o) => o.id).sort());
+
+    // Both docentes of EI101 are told; the log has the reason.
+    const told = await db.select().from(schema.notifications).where(inArray(schema.notifications.href, [`/docente/presencas/${from.id}`, `/docente/presencas/${to.id}`]));
+    expect(told.map((n) => n.title).sort()).toEqual([expect.stringMatching(/entrou na turma EI1-N1$/), expect.stringMatching(/saiu da turma EI1-M1$/)]);
+    expect(told.find((n) => n.href?.endsWith(to.id))!.body).toMatch(/com 2 aulas registadas e notas/);
+    const [log] = await db
+      .select()
+      .from(schema.auditLog)
+      .where(and(eq(schema.auditLog.action, "estudante.turma_alterada"), eq(schema.auditLog.entityId, id)));
+    expect(log.summary).toMatch(/passaram para a nova turma: .*\(2 aulas, notas, admissão a exame\).*Motivo: Começou a trabalhar de manhã/);
+  });
+
+  it("keeps a disciplina whose pauta is closed with the old turma, and refuses when the new turma's pauta was submitted", async () => {
+    const db = await getDb();
+    const day = await offeringsOf("EI1-M1");
+    const night = await offeringsOf("EI1-N1");
+    const [nightGroup] = await db.select().from(schema.classGroups).where(eq(schema.classGroups.code, "EI1-N1"));
+    const setStatus = (sheetId: string, status: "rascunho" | "submetida" | "validada") =>
+      db.update(schema.gradeSheets).set({ status }).where(eq(schema.gradeSheets.id, sheetId));
+
+    const id = await register("EI1-M1");
+    await db.insert(schema.grades).values({ tenantId: secretaria.tenantId, gradeSheetId: day.get("EI102")!.sheetId, studentId: id, continuous: 15 });
+    await db.insert(schema.grades).values({ tenantId: secretaria.tenantId, gradeSheetId: day.get("EI103")!.sheetId, studentId: id, continuous: 9 });
+    try {
+      // EI102 already validated with the day turma: it stays there. EI103's counterpart was submitted: refused.
+      await setStatus(day.get("EI102")!.sheetId, "validada");
+      await setStatus(night.get("EI103")!.sheetId, "submetida");
+      await expect(changeClassGroup(secretaria, id, { classGroupId: nightGroup.id, regime: "regular", reason: "Horário de trabalho" })).rejects.toThrow(
+        /a pauta da turma EI1-N1 já foi submetida/,
+      );
+
+      await setStatus(night.get("EI103")!.sheetId, "rascunho");
+      await changeClassGroup(secretaria, id, { classGroupId: nightGroup.id, regime: "regular", reason: "Horário de trabalho" });
+      const enrolled = new Set(
+        (await db.select({ offeringId: schema.offeringEnrollments.offeringId }).from(schema.offeringEnrollments).where(eq(schema.offeringEnrollments.studentId, id))).map(
+          (e) => e.offeringId,
+        ),
+      );
+      expect(enrolled.has(day.get("EI102")!.id)).toBe(true);
+      expect(enrolled.has(night.get("EI102")!.id)).toBe(false);
+      expect(enrolled.has(night.get("EI103")!.id)).toBe(true);
+      expect(enrolled.has(day.get("EI103")!.id)).toBe(false);
+    } finally {
+      await setStatus(day.get("EI102")!.sheetId, "rascunho");
+      await setStatus(night.get("EI103")!.sheetId, "rascunho");
+    }
+  });
+
+  it("is refused while the old turma holds the student's grades or attendance and there is no turma to take them", async () => {
     const db = await getDb();
     const [st] = await db.select().from(schema.students).where(eq(schema.students.id, demoStudentId));
     const others = await db

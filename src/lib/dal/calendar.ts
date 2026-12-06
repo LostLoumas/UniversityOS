@@ -5,6 +5,7 @@ import type { Viewer } from "@/lib/auth";
 import { recordAudit } from "@/lib/audit";
 import { addDays, hhmm } from "@/lib/attendance";
 import { breakDates, closedDays, daysBetween, parseBreak, parseCancellation, BREAK_KIND_LABEL, type BreakInput, type CancellationInput } from "@/lib/calendar";
+import { nationalHolidaysBetween } from "@/lib/holidays";
 import { formatDate, todayInLuanda, WEEKDAYS } from "@/lib/locale";
 import { can } from "@/lib/permissions";
 import { LESSON_KIND_LABEL, overlaps, weekdayOfDate } from "@/lib/timetable";
@@ -153,6 +154,54 @@ const mayEditBreak = (faculty: string | null | undefined, breakFaculty: string |
 const inFaculty = (facultyId: string | null, courseIdSql: ReturnType<typeof sql.raw>) =>
   facultyId ? sql`${courseIdSql} in (select c.id from courses c join departments d on d.id = c.department_id where d.faculty_id = ${facultyId})` : sql`true`;
 
+/**
+ * What a day without lessons from `from` to `until` (of `facultyId`, null:
+ * everyone's) would contradict: lessons already recorded and tests, in date
+ * order, lessons first on the same day.
+ */
+async function busyDays(tx: Pick<DB, "select">, tenantId: string, from: string, until: string, facultyId: string | null) {
+  const given = await tx
+    .select({
+      date: s.attendanceSessions.sessionDate,
+      discipline: s.disciplines.name,
+      classCode: s.classGroups.code,
+    })
+    .from(s.attendanceSessions)
+    .innerJoin(s.offerings, eq(s.offerings.id, s.attendanceSessions.offeringId))
+    .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+    .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
+    .where(
+      and(
+        eq(s.attendanceSessions.tenantId, tenantId),
+        gte(s.attendanceSessions.sessionDate, from),
+        lte(s.attendanceSessions.sessionDate, until),
+        inFaculty(facultyId, sql.raw(`"disciplines"."course_id"`)),
+      ),
+    )
+    .orderBy(asc(s.attendanceSessions.sessionDate), asc(s.classGroups.code));
+  const tests = await tx
+    .select({
+      date: sql<string>`(${s.examSessions.startsAt} at time zone 'Africa/Luanda')::date::text`,
+      discipline: s.disciplines.name,
+      classCode: s.classGroups.code,
+    })
+    .from(s.examSessions)
+    .innerJoin(s.offerings, eq(s.offerings.id, s.examSessions.offeringId))
+    .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
+    .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
+    .where(
+      and(
+        eq(s.examSessions.tenantId, tenantId),
+        sql`(${s.examSessions.startsAt} at time zone 'Africa/Luanda')::date between ${from}::date and ${until}::date`,
+        inFaculty(facultyId, sql.raw(`"disciplines"."course_id"`)),
+      ),
+    )
+    .orderBy(asc(s.examSessions.startsAt));
+  return [...given.map((x) => ({ ...x, what: "aula" as const })), ...tests.map((x) => ({ ...x, what: "prova" as const }))].sort(
+    (a, b) => a.date.localeCompare(b.date) || (a.what === b.what ? 0 : a.what === "aula" ? -1 : 1),
+  );
+}
+
 /** Mark a day or stretch without lessons. */
 export async function addBreak(viewer: Viewer, input: BreakInput) {
   assertMayManage(viewer);
@@ -196,53 +245,16 @@ export async function addBreak(viewer: Viewer, input: BreakInput) {
       );
     if (same) throw new CalendarError(`${breakDates(b)} já está marcado sem aulas.`);
 
-    // A lesson already recorded on those days would contradict them.
-    const [given] = await tx
-      .select({
-        date: s.attendanceSessions.sessionDate,
-        discipline: s.disciplines.name,
-        classCode: s.classGroups.code,
-      })
-      .from(s.attendanceSessions)
-      .innerJoin(s.offerings, eq(s.offerings.id, s.attendanceSessions.offeringId))
-      .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
-      .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
-      .where(
-        and(
-          eq(s.attendanceSessions.tenantId, viewer.tenantId),
-          gte(s.attendanceSessions.sessionDate, b.startsOn),
-          lte(s.attendanceSessions.sessionDate, b.endsOn),
-          inFaculty(b.facultyId, sql.raw(`"disciplines"."course_id"`)),
-        ),
-      )
-      .orderBy(asc(s.attendanceSessions.sessionDate))
-      .limit(1);
+    // A lesson already recorded on those days would contradict them, and so would a test.
+    const busy = await busyDays(tx, viewer.tenantId, b.startsOn, b.endsOn, b.facultyId);
+    const given = busy.find((x) => x.what === "aula");
     if (given) {
       throw new CalendarError(
         `Já há uma aula registada nesses dias: ${given.discipline} (turma ${given.classCode}) a ${formatDate(given.date)}. Um dia sem aulas não pode ter aulas registadas.`,
       );
     }
-    // So would a test or exam.
-    const [test] = await tx
-      .select({
-        day: sql<string>`(${s.examSessions.startsAt} at time zone 'Africa/Luanda')::date::text`,
-        discipline: s.disciplines.name,
-        classCode: s.classGroups.code,
-      })
-      .from(s.examSessions)
-      .innerJoin(s.offerings, eq(s.offerings.id, s.examSessions.offeringId))
-      .innerJoin(s.disciplines, eq(s.disciplines.id, s.offerings.disciplineId))
-      .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
-      .where(
-        and(
-          eq(s.examSessions.tenantId, viewer.tenantId),
-          sql`(${s.examSessions.startsAt} at time zone 'Africa/Luanda')::date between ${b.startsOn}::date and ${b.endsOn}::date`,
-          inFaculty(b.facultyId, sql.raw(`"disciplines"."course_id"`)),
-        ),
-      )
-      .orderBy(asc(s.examSessions.startsAt))
-      .limit(1);
-    if (test) throw new CalendarError(`Há uma prova de ${test.discipline} (turma ${test.classCode}) a ${formatDate(test.day)}. Mude-a primeiro em Horários.`);
+    const test = busy.find((x) => x.what === "prova");
+    if (test) throw new CalendarError(`Há uma prova de ${test.discipline} (turma ${test.classCode}) a ${formatDate(test.date)}. Mude-a primeiro em Horários.`);
 
     const [row] = await tx
       .insert(s.teachingBreaks)
@@ -287,6 +299,133 @@ export async function removeBreak(viewer: Viewer, breakId: string) {
       },
       tx,
     );
+  });
+}
+
+/* ───────────────────────── National holidays ───────────────────────── */
+
+/** Where a national holiday stands in the calendar: to mark, already marked (or inside a break), or blocked by a lesson or test. */
+export type HolidayStatus = "livre" | "marcado" | "ocupado";
+
+const NATIONAL_ONLY = "Os feriados nacionais são da universidade inteira: marca-os quem trabalha sem âmbito de faculdade ou curso.";
+
+/** The academic years not yet over, the current one first chosen; `yearId` picks another. */
+async function yearsAhead(db: Pick<DB, "select">, tenantId: string, today: string) {
+  return db
+    .select({
+      id: s.academicYears.id,
+      label: s.academicYears.label,
+      startsOn: s.academicYears.startsOn,
+      endsOn: s.academicYears.endsOn,
+      isCurrent: s.academicYears.isCurrent,
+    })
+    .from(s.academicYears)
+    .where(and(eq(s.academicYears.tenantId, tenantId), or(gte(s.academicYears.endsOn, today), eq(s.academicYears.isCurrent, true))))
+    .orderBy(asc(s.academicYears.startsOn));
+}
+
+/** Each national holiday and ponte of a year, with what the calendar already says about it. */
+async function holidaysOf(db: Pick<DB, "select">, tenantId: string, year: { startsOn: string; endsOn: string }, today: string) {
+  const days = nationalHolidaysBetween(year.startsOn, year.endsOn);
+  const marked = (await breaksBetween(db, tenantId, year.startsOn, year.endsOn)).filter((b) => b.facultyId === null);
+  const busy = await busyDays(db, tenantId, year.startsOn, year.endsOn, null);
+  return days.map((h) => {
+    const within = marked.find((b) => b.startsOn === h.date && b.endsOn === h.date) ?? marked.find((b) => b.startsOn <= h.date && h.date <= b.endsOn);
+    const clash = busy.find((x) => x.date === h.date);
+    const status: HolidayStatus = within ? "marcado" : clash ? "ocupado" : "livre";
+    const note = within
+      ? within.startsOn === within.endsOn
+        ? within.label === h.label
+          ? "Já marcado."
+          : `Já marcado como ${within.label}.`
+        : `Já sem aulas: ${within.label}.`
+      : clash
+        ? clash.date < today
+          ? `Houve ${clash.what === "aula" ? "aula registada" : "prova"} de ${clash.discipline} (turma ${clash.classCode}).`
+          : clash.what === "aula"
+            ? `Aula registada de ${clash.discipline} (turma ${clash.classCode}): corrija as presenças primeiro.`
+            : `Prova de ${clash.discipline} (turma ${clash.classCode}): mude-a primeiro em Horários.`
+        : null;
+    return { ...h, past: h.date < today, status, note };
+  });
+}
+
+/**
+ * The national holidays and pontes of an academic year not yet over (the
+ * current one unless `yearId` says another), for the Secretaria to review
+ * and mark at once. Staff with an âmbito see them but can't mark them.
+ */
+export async function getHolidayProposals(viewer: Viewer, yearId: string | null = null, today = todayInLuanda()) {
+  assertMayManage(viewer);
+  const db = await getDb();
+  const years = await yearsAhead(db, viewer.tenantId, today);
+  const year = years.find((y) => y.id === yearId) ?? years.find((y) => y.isCurrent) ?? years[0] ?? null;
+  const scoped = (await viewerFaculty(db, viewer)) !== undefined;
+  return {
+    today,
+    years: years.map(({ id, label }) => ({ id, label })),
+    year: year && { id: year.id, label: year.label },
+    mayMark: !scoped,
+    days: year ? await holidaysOf(db, viewer.tenantId, year, today) : [],
+  };
+}
+
+export type HolidayProposals = Awaited<ReturnType<typeof getHolidayProposals>>;
+
+/**
+ * Mark the chosen national holidays of an academic year as days without
+ * lessons for the whole university. Only days the portal works out for that
+ * year are taken (with its names), those already without lessons are left
+ * as they are, and one with a lesson recorded or a test refuses the lot,
+ * naming each, so nothing is marked halfway.
+ */
+export async function addNationalHolidays(viewer: Viewer, yearId: string, dates: readonly string[], today = todayInLuanda()) {
+  assertMayManage(viewer);
+  const db = await getDb();
+  if ((await viewerFaculty(db, viewer)) !== undefined) throw new CalendarError(NATIONAL_ONLY);
+  if (!UUID.test(yearId)) throw new CalendarError("Ano lectivo não encontrado.");
+  const years = await yearsAhead(db, viewer.tenantId, today);
+  const year = years.find((y) => y.id === yearId);
+  if (!year) throw new CalendarError("Escolha um ano lectivo que ainda não terminou.");
+  const wanted = new Set(dates);
+  if (!wanted.size) throw new CalendarError("Escolha pelo menos um feriado.");
+  const known = nationalHolidaysBetween(year.startsOn, year.endsOn);
+  if ([...wanted].some((d) => !known.some((h) => h.date === d))) throw new CalendarError("Escolha os feriados da lista.");
+
+  return db.transaction(async (tx) => {
+    await lockTimetable(tx, viewer.tenantId);
+    const days = (await holidaysOf(tx, viewer.tenantId, year, today)).filter((h) => wanted.has(h.date));
+    const blocked = days.filter((h) => h.status === "ocupado");
+    if (blocked.length) {
+      throw new CalendarError(`Nada foi marcado. ${blocked.map((h) => `${formatDate(h.date)} (${h.label}): ${h.note}`).join(" ")}`);
+    }
+    const add = days.filter((h) => h.status === "livre");
+    for (const h of add) {
+      const [row] = await tx
+        .insert(s.teachingBreaks)
+        .values({
+          tenantId: viewer.tenantId,
+          startsOn: h.date,
+          endsOn: h.date,
+          label: h.label,
+          kind: "feriado",
+          facultyId: null,
+          createdBy: viewer.userId,
+        })
+        .returning({ id: s.teachingBreaks.id });
+      await recordAudit(
+        {
+          tenantId: viewer.tenantId,
+          actorUserId: viewer.userId,
+          action: "horario.dia_sem_aulas",
+          summary: `Marcou ${formatDate(h.date)} sem aulas (feriado nacional${h.bridge ? ", ponte" : ""}: ${h.label}) em ${year.label}`,
+          entityType: "calendario",
+          entityId: row.id,
+        },
+        tx,
+      );
+    }
+    return { added: add.length, alreadyMarked: days.length - add.length };
   });
 }
 

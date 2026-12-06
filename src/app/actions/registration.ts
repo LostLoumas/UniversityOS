@@ -5,6 +5,7 @@ import { clientIp } from "@/lib/request";
 import { LIMITS, minutesBlocked, recordFailure, throttleKey } from "@/lib/dal/throttle";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { parseRecursoFee } from "@/lib/recurso-fee";
 import { createSession, requirePermission } from "@/lib/auth";
 import {
   activateAccount,
@@ -147,18 +148,28 @@ const FeePlanForm = z.object({
   firstMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
   instalments: z.coerce.number().int().min(1).max(12),
   dueDay: z.coerce.number().int().min(1).max(28),
+  recursoFee: z.string().optional(),
+  especialFee: z.string().optional(),
 });
 
 export async function saveFeePlanAction(_: FeePlanState, form: FormData): Promise<FeePlanState> {
   const viewer = await requirePermission("propinas.editar");
   const parsed = FeePlanForm.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: "Verifique os valores (montantes em Kz, dia de vencimento entre 1 e 28)." };
-  const { enrollmentFee, monthlyFee, ...rest } = parsed.data;
+  const { enrollmentFee, monthlyFee, recursoFee, especialFee, ...rest } = parsed.data;
+  // Empty: the university's fee (Definições); 0: none for this course.
+  const own = (v: string | undefined) => (v?.trim() ? parseRecursoFee(v) : null);
+  const recursoFeeCents = own(recursoFee);
+  const especialFeeCents = own(especialFee);
+  if (recursoFeeCents === null && recursoFee?.trim()) return { error: "Taxa de recurso: valor em kwanzas, de 0 a 1 000 000 (vazio = a da universidade)." };
+  if (especialFeeCents === null && especialFee?.trim()) return { error: "Taxa da época especial: valor em kwanzas, de 0 a 1 000 000 (vazio = a da universidade)." };
   try {
     await saveFeePlan(viewer, {
       ...rest,
       enrollmentFeeCents: Math.round(enrollmentFee * 100),
       monthlyFeeCents: Math.round(monthlyFee * 100),
+      recursoFeeCents,
+      especialFeeCents,
     });
   } catch (e) {
     if (e instanceof RegistrationError) return { error: e.message };

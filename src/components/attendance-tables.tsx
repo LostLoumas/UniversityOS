@@ -78,7 +78,15 @@ export function RosterSummary({
   minPercent,
   warningPercent,
 }: {
-  roster: { studentId: string; studentNumber: string; fullName: string; summary: AttendanceSummary; allowance?: AbsenceAllowance | null }[];
+  roster: {
+    studentId: string;
+    studentNumber: string;
+    fullName: string;
+    summary: AttendanceSummary;
+    allowance?: AbsenceAllowance | null;
+    /** Lessons taken in another turma before the student changed turma, counted here. */
+    carried?: { lessons: number; from: string[] } | null;
+  }[];
   minPercent: number;
   warningPercent: number;
 }) {
@@ -104,6 +112,11 @@ export function RosterSummary({
               <td>
                 <span className="text-[14px] whitespace-nowrap">{r.fullName}</span>
                 <CountsLine summary={r.summary} />
+                {r.carried && (
+                  <span className="block text-[12px] text-rio">
+                    Inclui {r.carried.lessons} {r.carried.lessons === 1 ? "aula" : "aulas"} na turma {r.carried.from.join(", ")}
+                  </span>
+                )}
               </td>
               <td>
                 <RateBar rate={r.summary.rate} minPercent={minPercent} warningPercent={warningPercent} />

@@ -90,17 +90,20 @@ export async function saveExamAction(examId: string | null, back: string, _: For
   const short = staffing.needed > staffing.watching ? "-faltam-vigilantes" : "";
   // Students who sit another test then: allowed, said in a second banner and flagged on both tests.
   const clash = staffing.clashingStudents > 0 ? `&choques=${staffing.clashingStudents}` : "";
-  done(safeBack(back), `${examId ? "prova-alterada" : "prova-marcada"}${short}${clash}`);
+  // Resit fees still owed whose due date followed the exam.
+  const fees = staffing.feesMoved > 0 ? `&taxas=${staffing.feesMoved}` : "";
+  done(safeBack(back), `${examId ? "prova-alterada" : "prova-marcada"}${short}${clash}${fees}`);
 }
 
 export async function deleteExamAction(examId: string, back: string): Promise<FormState> {
   const viewer = await requirePermission("horarios.gerir");
+  let feesMoved: number;
   try {
-    await deleteExam(viewer, examId);
+    ({ feesMoved } = await deleteExam(viewer, examId));
   } catch (e) {
     return fail(e);
   }
-  done(safeBack(back), "prova-desmarcada");
+  done(safeBack(back), `prova-desmarcada${feesMoved > 0 ? `&taxas=${feesMoved}` : ""}`);
 }
 
 /* ───────────── Rooms ───────────── */

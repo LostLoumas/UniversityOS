@@ -25,11 +25,17 @@ async function viewerFor(email: string): Promise<Viewer> {
   return { userId: u.id, tenantId: u.tenantId, role: u.role, fullName: u.fullName, email: u.email };
 }
 
-async function setMaxOwed(n: number | undefined) {
+/** The progression settings to try (undefined: back to the defaults, 2 disciplinas). */
+async function setRule(rule: { maxOwedToProgress?: number; maxOwedCreditsToProgress?: number; progressionBy?: string } | undefined) {
   const db = await getDb();
   await db
     .update(schema.institutions)
-    .set({ settings: n === undefined ? sql`settings - 'maxOwedToProgress'` : sql`settings || ${JSON.stringify({ maxOwedToProgress: n })}::jsonb` })
+    .set({
+      settings:
+        rule === undefined
+          ? sql`settings - 'maxOwedToProgress' - 'maxOwedCreditsToProgress' - 'progressionBy'`
+          : sql`settings || ${JSON.stringify(rule)}::jsonb`,
+    })
     .where(eq(schema.institutions.id, secretaria.tenantId));
 }
 
@@ -83,7 +89,7 @@ describe("renewing a turma's matrículas", () => {
     expect(batch.classGroups.map((g) => g.code)).toEqual(["EI2-M1", "EI3-M1", "EI3-N1"]);
     const me = batch.students.find((x) => x.studentId === edvania)!;
     // 1.º ano: Estatística failed. 2.º ano: only EI201 published, 9 to come.
-    expect(me.standing).toEqual({ owed: 1, unpublished: 9 });
+    expect(me.standing).toEqual({ owed: 1, unpublished: 9, owedCredits: 5, unpublishedCredits: 50 });
     expect(me.suggestion).toMatchObject({ kind: "rever", year: 3 });
     expect(me.suggestedTurmaId).toBe(third); // same regime and shift as EI2-M1
     // Her own page suggests the same.
@@ -109,16 +115,31 @@ describe("renewing a turma's matrículas", () => {
       .where(and(eq(schema.grades.studentId, edvania), sql`grade_sheet_id in (${sql.join(pending.map((p) => sql`${p.id}`), sql`, `)})`));
     // …with the 2.º semestre (5 disciplinas never opened) still missing, she is still "a confirmar".
     let again = (await getRenewalBatch(secretaria, { classGroupId: oldTurma }))!.students.find((x) => x.studentId === edvania)!;
-    expect(again.standing).toEqual({ owed: 1, unpublished: 5 });
+    expect(again.standing).toEqual({ owed: 1, unpublished: 5, owedCredits: 5, unpublishedCredits: 28 });
 
-    // If the university allows 0 em atraso she repeats, in a 2.º ano turma.
-    await setMaxOwed(0);
+    const mine = async () => (await getRenewalBatch(secretaria, { classGroupId: oldTurma }))!.students.find((x) => x.studentId === edvania)!;
     try {
-      again = (await getRenewalBatch(secretaria, { classGroupId: oldTurma }))!.students.find((x) => x.studentId === edvania)!;
+      // If the university allows 0 em atraso she repeats, in a 2.º ano turma.
+      await setRule({ maxOwedToProgress: 0 });
+      again = await mine();
       expect(again.suggestion).toMatchObject({ kind: "repete", year: 2 });
       expect(again.suggestedTurmaId).toBe(second);
+
+      // Counting credits instead, Estatística's 5 are over a limit of 4 (the disciplinas' limit no longer counts)…
+      await setRule({ progressionBy: "creditos", maxOwedCreditsToProgress: 4 });
+      expect((await mine()).suggestion).toEqual({ kind: "repete", year: 2, reason: "1 disciplina em atraso (5 créditos); transita com 4 créditos no máximo." });
+      // …and within 40 even failing all 28 still to come: she moves up.
+      await setRule({ progressionBy: "creditos", maxOwedCreditsToProgress: 40 });
+      expect((await mine()).suggestion).toEqual({ kind: "transita", year: 3, reason: "Transita com 1 disciplina em atraso (5 créditos)." });
+      expect((await getRenewalSuggestion(secretaria, edvania))!.suggestion.kind).toBe("transita");
+      // Both limits: 40 credits, but at most 0 disciplinas.
+      await setRule({ progressionBy: "ambos", maxOwedCreditsToProgress: 40, maxOwedToProgress: 0 });
+      expect((await mine()).suggestion).toEqual({ kind: "repete", year: 2, reason: "1 disciplina em atraso (5 créditos); transita com 0 disciplinas e 40 créditos no máximo." });
+      // 2 disciplinas at most: failing the five to come would be too many, so it's for the Secretaria to decide.
+      await setRule({ progressionBy: "ambos", maxOwedCreditsToProgress: 40, maxOwedToProgress: 2 });
+      expect((await mine()).suggestion).toMatchObject({ kind: "rever", year: 3 });
     } finally {
-      await setMaxOwed(undefined);
+      await setRule(undefined);
     }
   });
 

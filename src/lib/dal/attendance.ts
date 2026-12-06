@@ -24,7 +24,9 @@ import {
   type AttendancePolicy,
   type AttendanceSummary,
 } from "@/lib/attendance";
+import { createHash } from "node:crypto";
 import { fold, formatDate, parseDateDMY, todayInLuanda } from "@/lib/locale";
+import { cleanFileName, formatBytes, MAX_FILE_BYTES, MAX_FILES, MAX_UPLOAD_BYTES, sniffUpload, type UploadType } from "@/lib/uploads";
 import { can, canAny } from "@/lib/permissions";
 import { breakOn, breaksBetween, calendarGaps } from "./calendar";
 import { courseInScope, isCourseInScope } from "./scope";
@@ -57,7 +59,7 @@ function isUniqueViolation(e: unknown) {
   return err?.code === "23505" || err?.cause?.code === "23505";
 }
 
-async function loadPolicy(db: DB, tenantId: string): Promise<AttendancePolicy> {
+export async function loadPolicy(db: Pick<DB, "select">, tenantId: string): Promise<AttendancePolicy> {
   const [row] = await db.select({ settings: s.institutions.settings }).from(s.institutions).where(eq(s.institutions.id, tenantId));
   return attendancePolicy(row?.settings);
 }
@@ -267,6 +269,38 @@ export async function studentStanding(db: DB, tenantId: string, offeringId: stri
 /** The offering as the attendance screens show it, or null (no scope check). */
 export const attendanceOffering = (db: DB, tenantId: string, offeringId: string) => loadOffering(db, tenantId, offeringId);
 
+/**
+ * Lessons a student had in another turma's disciplina before changing turma:
+ * their marks now count for this offering (attendance_records.offering_id)
+ * though the lesson belongs to the other turma. Per student: how many, and
+ * from which turmas.
+ */
+async function carriedLessons(db: Pick<DB, "select">, tenantId: string, offeringId: string) {
+  const rows = await db
+    .select({ studentId: s.attendanceRecords.studentId, classCode: s.classGroups.code, n: sql<number>`count(*)::int` })
+    .from(s.attendanceRecords)
+    .innerJoin(s.attendanceSessions, eq(s.attendanceSessions.id, s.attendanceRecords.sessionId))
+    .innerJoin(s.offerings, eq(s.offerings.id, s.attendanceSessions.offeringId))
+    .innerJoin(s.classGroups, eq(s.classGroups.id, s.offerings.classGroupId))
+    .where(
+      and(
+        eq(s.attendanceRecords.tenantId, tenantId),
+        eq(s.attendanceRecords.offeringId, offeringId),
+        ne(s.attendanceSessions.offeringId, offeringId),
+        eq(s.attendanceSessions.status, "submetida"),
+      ),
+    )
+    .groupBy(s.attendanceRecords.studentId, s.classGroups.code);
+  const by = new Map<string, { lessons: number; from: string[] }>();
+  for (const r of rows) {
+    const c = by.get(r.studentId) ?? { lessons: 0, from: [] };
+    c.lessons += r.n;
+    c.from.push(r.classCode);
+    by.set(r.studentId, c);
+  }
+  return by;
+}
+
 /* ───────────────────────── Alerts ───────────────────────── */
 
 /**
@@ -442,6 +476,7 @@ export async function getOfferingAttendance(viewer: Viewer, offeringId: string) 
 
   const students = await enrolledStudents(db, viewer.tenantId, offeringId);
   const counts = await submittedCounts(db, viewer.tenantId, [offeringId]);
+  const carried = await carriedLessons(db, viewer.tenantId, offeringId);
   const next = (await lessonsAheadFor(db, viewer.tenantId, [{ offeringId, semesterEnd: off.semesterEnd }])).get(offeringId) ?? null;
   const roster = students.map((st) => {
     const summary = summarise(counts.get(`${offeringId}:${st.studentId}`) ?? NO_ATTENDANCE, policy);
@@ -451,6 +486,7 @@ export async function getOfferingAttendance(viewer: Viewer, offeringId: string) 
       fullName: st.fullName,
       summary,
       allowance: next ? absenceAllowance(summary, next.ahead, policy) : null,
+      carried: carried.get(st.studentId) ?? null,
     };
   });
 
@@ -1116,6 +1152,7 @@ export async function getMyOfferingAttendance(viewer: Viewer, offeringId: string
   if (!off) return null;
   const policy = await loadPolicy(db, viewer.tenantId);
 
+  // This turma's lessons, and those of another turma whose marks came along when the student changed turma.
   const lessons = await db
     .select({
       sessionId: s.attendanceSessions.id,
@@ -1127,6 +1164,7 @@ export async function getMyOfferingAttendance(viewer: Viewer, offeringId: string
       recordId: s.attendanceRecords.id,
       status: s.attendanceRecords.status,
       note: s.attendanceRecords.note,
+      fromClass: sql<string | null>`case when ${s.attendanceSessions.offeringId} <> ${offeringId} then (select cg.code from offerings o join class_groups cg on cg.id = o.class_group_id where o.id = ${s.attendanceSessions.offeringId}) end`,
     })
     .from(s.attendanceSessions)
     .leftJoin(
@@ -1136,7 +1174,7 @@ export async function getMyOfferingAttendance(viewer: Viewer, offeringId: string
     .where(
       and(
         eq(s.attendanceSessions.tenantId, viewer.tenantId),
-        eq(s.attendanceSessions.offeringId, offeringId),
+        or(eq(s.attendanceSessions.offeringId, offeringId), eq(s.attendanceRecords.offeringId, offeringId)),
         eq(s.attendanceSessions.status, "submetida"),
       ),
     )
@@ -1160,6 +1198,7 @@ export async function getMyOfferingAttendance(viewer: Viewer, offeringId: string
     : [];
   const latest = new Map<string, (typeof requests)[number]>();
   for (const r of requests) if (!latest.has(r.recordId)) latest.set(r.recordId, r);
+  const documents = await filesOf(db, viewer.tenantId, [...latest.values()].map((r) => r.id));
 
   const counts = await submittedCounts(db, viewer.tenantId, [offeringId], [me.studentId]);
   const admitted = await admittedDespiteAbsences(db, viewer.tenantId, [offeringId]);
@@ -1172,7 +1211,8 @@ export async function getMyOfferingAttendance(viewer: Viewer, offeringId: string
     allowance: next ? { ...absenceAllowance(summary, next.ahead, policy), until: next.until } : null,
     admitted: admitted.has(`${offeringId}:${me.studentId}`),
     lessons: lessons.map((l) => {
-      const request = l.recordId ? (latest.get(l.recordId) ?? null) : null;
+      const found = l.recordId ? (latest.get(l.recordId) ?? null) : null;
+      const request = found ? { ...found, files: documents.get(found.id) ?? [] } : null;
       return {
         ...l,
         request,
@@ -1211,14 +1251,175 @@ async function reviewersFor(db: DB, tenantId: string, courseId: string, facultyI
   return secretaria.length ? secretaria : reviewers;
 }
 
-/** The student asks for an absence to be justified. */
-export async function requestJustification(viewer: Viewer, recordId: string, reason: string) {
+/* ───────────────────────── Justification documents ───────────────────────── */
+
+type Upload = { fileName: string; mimeType: UploadType; sizeBytes: number; sha256: string; content: Uint8Array };
+
+/**
+ * The documents chosen in a form, read and checked: PDF, JPEG or PNG by their
+ * own bytes, each within the size limit, at most `room` of them. An empty
+ * file input sends an empty file (named "" or "undefined", depending on the
+ * browser and how the form was sent): empty files are ignored, and the form
+ * itself warns about one chosen by mistake.
+ */
+export async function readUploads(files: File[], room = MAX_FILES): Promise<Upload[]> {
+  const chosen = files.filter((f) => f && f.size > 0);
+  if (chosen.length > room) {
+    throw new AttendanceError(
+      room === MAX_FILES ? `Junte no máximo ${MAX_FILES} documentos.` : `Este pedido já tem documentos: pode juntar mais ${room === 1 ? "1" : room} (no máximo ${MAX_FILES}).`,
+    );
+  }
+  const total = chosen.reduce((n, f) => n + f.size, 0);
+  if (total > MAX_UPLOAD_BYTES) throw new AttendanceError(`Os documentos somam ${formatBytes(total)}; de cada vez, o máximo é ${formatBytes(MAX_UPLOAD_BYTES)}.`);
+  const out: Upload[] = [];
+  for (const f of chosen) {
+    if (f.size > MAX_FILE_BYTES) throw new AttendanceError(`${f.name}: tem ${formatBytes(f.size)}; o máximo é ${formatBytes(MAX_FILE_BYTES)}.`);
+    const content = new Uint8Array(await f.arrayBuffer());
+    const type = sniffUpload(content);
+    if (!type) throw new AttendanceError(`${f.name}: só se aceitam PDF, JPEG ou PNG.`);
+    out.push({
+      fileName: cleanFileName(f.name, type),
+      mimeType: type,
+      sizeBytes: content.byteLength,
+      sha256: createHash("sha256").update(content).digest("hex"),
+      content,
+    });
+  }
+  return out;
+}
+
+const fileColumns = {
+  id: s.justificationFiles.id,
+  justificationId: s.justificationFiles.justificationId,
+  fileName: s.justificationFiles.fileName,
+  mimeType: s.justificationFiles.mimeType,
+  sizeBytes: s.justificationFiles.sizeBytes,
+};
+
+/** The documents of some requests (without their content), oldest first, by request. */
+async function filesOf(db: Pick<DB, "select">, tenantId: string, justificationIds: string[]) {
+  const by = new Map<string, { id: string; fileName: string; mimeType: UploadType; sizeBytes: number }[]>();
+  if (!justificationIds.length) return by;
+  const rows = await db
+    .select(fileColumns)
+    .from(s.justificationFiles)
+    .where(and(eq(s.justificationFiles.tenantId, tenantId), inArray(s.justificationFiles.justificationId, justificationIds)))
+    .orderBy(asc(s.justificationFiles.createdAt), asc(s.justificationFiles.fileName));
+  for (const { justificationId, ...f } of rows) by.set(justificationId, [...(by.get(justificationId) ?? []), f]);
+  return by;
+}
+
+/** The student's own request still to be decided, locked for the change. */
+async function myPendingRequest(tx: Pick<DB, "select">, viewer: Viewer, studentId: string, justificationId: string) {
+  if (!UUID.test(justificationId)) throw new AttendanceError("Pedido não encontrado.");
+  const [j] = await tx
+    .select({ id: s.absenceJustifications.id, status: s.absenceJustifications.status })
+    .from(s.absenceJustifications)
+    .where(
+      and(
+        eq(s.absenceJustifications.id, justificationId),
+        eq(s.absenceJustifications.tenantId, viewer.tenantId),
+        eq(s.absenceJustifications.studentId, studentId),
+      ),
+    )
+    .for("update");
+  if (!j) throw new AttendanceError("Pedido não encontrado.");
+  if (j.status !== "pendente") throw new AttendanceError("Este pedido já foi decidido: os documentos ficam como estão.");
+  return j;
+}
+
+/** The student adds documents to a request still to be decided (the atestado arrived later). Returns how many. */
+export async function addJustificationFiles(viewer: Viewer, justificationId: string, files: File[]) {
+  const db = await getDb();
+  const me = await studentOf(db, viewer);
+  if (!me) throw new AttendanceError("Pedido não encontrado.");
+  const fresh = files.filter((f) => f && f.size > 0);
+  if (!fresh.length) throw new AttendanceError("Escolha o documento a juntar.");
+  return db.transaction(async (tx) => {
+    const j = await myPendingRequest(tx, viewer, me.studentId, justificationId);
+    const [{ n }] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(s.justificationFiles)
+      .where(eq(s.justificationFiles.justificationId, j.id));
+    if (n >= MAX_FILES) throw new AttendanceError(`Este pedido já tem ${MAX_FILES} documentos, o máximo. Retire um para juntar outro.`);
+    const uploads = await readUploads(fresh, MAX_FILES - n);
+    await tx.insert(s.justificationFiles).values(uploads.map((u) => ({ tenantId: viewer.tenantId, justificationId: j.id, uploadedBy: viewer.userId, ...u })));
+    return uploads.length;
+  });
+}
+
+/** The student takes back a document from a request still to be decided. */
+export async function removeJustificationFile(viewer: Viewer, fileId: string) {
+  const db = await getDb();
+  const me = await studentOf(db, viewer);
+  if (!me || !UUID.test(fileId)) throw new AttendanceError("Documento não encontrado.");
+  await db.transaction(async (tx) => {
+    const [f] = await tx
+      .select({ id: s.justificationFiles.id, justificationId: s.justificationFiles.justificationId })
+      .from(s.justificationFiles)
+      .where(and(eq(s.justificationFiles.id, fileId), eq(s.justificationFiles.tenantId, viewer.tenantId)));
+    if (!f) throw new AttendanceError("Documento não encontrado.");
+    await myPendingRequest(tx, viewer, me.studentId, f.justificationId);
+    await tx.delete(s.justificationFiles).where(eq(s.justificationFiles.id, f.id));
+  });
+}
+
+/**
+ * One document, to open: for the student who sent it, and for staff who
+ * decide justifications (`presencas.gerir`) within their âmbito, whose
+ * opening it goes to the activity log. Null for anyone else.
+ */
+export async function getJustificationFile(viewer: Viewer, fileId: string) {
+  if (!UUID.test(fileId)) return null;
+  const db = await getDb();
+  const [f] = await db
+    .select({
+      fileName: s.justificationFiles.fileName,
+      mimeType: s.justificationFiles.mimeType,
+      content: s.justificationFiles.content,
+      justificationId: s.justificationFiles.justificationId,
+      studentId: s.absenceJustifications.studentId,
+      offeringId: s.attendanceRecords.offeringId,
+      sessionDate: s.attendanceRecords.sessionDate,
+    })
+    .from(s.justificationFiles)
+    .innerJoin(s.absenceJustifications, eq(s.absenceJustifications.id, s.justificationFiles.justificationId))
+    .innerJoin(s.attendanceRecords, eq(s.attendanceRecords.id, s.absenceJustifications.recordId))
+    .where(and(eq(s.justificationFiles.id, fileId), eq(s.justificationFiles.tenantId, viewer.tenantId)));
+  if (!f) return null;
+  if (viewer.role === "student") {
+    const me = await studentOf(db, viewer);
+    return me?.studentId === f.studentId ? f : null;
+  }
+  if (!can(viewer, "presencas.gerir")) return null;
+  const off = await loadOffering(db, viewer.tenantId, f.offeringId);
+  if (!off || !(await isCourseInScope(viewer, off.courseId, db))) return null;
+  const [who] = await db
+    .select({ fullName: s.users.fullName, number: s.students.studentNumber })
+    .from(s.students)
+    .innerJoin(s.users, eq(s.users.id, s.students.userId))
+    .where(eq(s.students.id, f.studentId));
+  await recordAudit({
+    tenantId: viewer.tenantId,
+    actorUserId: viewer.userId,
+    action: "presenca.documento_consultado",
+    entityType: "justificacao",
+    entityId: f.justificationId,
+    summary: `Abriu um documento da justificação de ${who.fullName} (${who.number}) em ${off.discipline}, aula de ${formatDate(f.sessionDate)}`,
+  });
+  return f;
+}
+
+
+/** The student asks for an absence to be justified, with up to three documents. */
+export async function requestJustification(viewer: Viewer, recordId: string, reason: string, files: File[] = []) {
   const db = await getDb();
   const me = await studentOf(db, viewer);
   if (!me || !UUID.test(recordId)) throw new AttendanceError("Falta não encontrada.");
   const text = reason.trim();
   if (text.length < 10) throw new AttendanceError("Explique o motivo da falta (pelo menos 10 caracteres).");
   if (text.length > 1000) throw new AttendanceError("O motivo tem no máximo 1000 caracteres.");
+  const uploads = await readUploads(files);
 
   const [row] = await db
     .select({ record: s.attendanceRecords, lessonStatus: s.attendanceSessions.status })
@@ -1242,7 +1443,13 @@ export async function requestJustification(viewer: Viewer, recordId: string, rea
         .from(s.absenceJustifications)
         .where(and(eq(s.absenceJustifications.recordId, recordId), eq(s.absenceJustifications.status, "aceite")));
       if (accepted) throw new AttendanceError("Esta falta já foi justificada.");
-      await tx.insert(s.absenceJustifications).values({ tenantId: viewer.tenantId, recordId, studentId: me.studentId, reason: text });
+      const [request] = await tx
+        .insert(s.absenceJustifications)
+        .values({ tenantId: viewer.tenantId, recordId, studentId: me.studentId, reason: text })
+        .returning({ id: s.absenceJustifications.id });
+      if (uploads.length) {
+        await tx.insert(s.justificationFiles).values(uploads.map((u) => ({ tenantId: viewer.tenantId, justificationId: request.id, uploadedBy: viewer.userId, ...u })));
+      }
       await tx.insert(s.attendanceAuditLog).values({
         tenantId: viewer.tenantId,
         sessionId: row.record.sessionId,
@@ -1260,7 +1467,9 @@ export async function requestJustification(viewer: Viewer, recordId: string, rea
             userId: r.id,
             kind: "presencas" as const,
             title: "Pedido de justificação de falta",
-            body: `${viewer.fullName}, ${off.discipline} (${off.classCode}), aula de ${formatDate(row.record.sessionDate)}.`,
+            body: `${viewer.fullName}, ${off.discipline} (${off.classCode}), aula de ${formatDate(row.record.sessionDate)}.${
+              uploads.length ? ` Com ${uploads.length === 1 ? "um documento" : `${uploads.length} documentos`}.` : ""
+            }`,
             href: "/academico/presencas/justificacoes",
           })),
         );
@@ -1320,7 +1529,12 @@ export async function listJustifications(viewer: Viewer, status: "pendente" | "d
     )
     .orderBy(status === "pendente" ? asc(s.absenceJustifications.requestedAt) : desc(s.absenceJustifications.reviewedAt))
     .limit(200);
-  return rows;
+  const documents = await filesOf(
+    db,
+    viewer.tenantId,
+    rows.map((r) => r.id),
+  );
+  return rows.map((r) => ({ ...r, files: documents.get(r.id) ?? [] }));
 }
 
 /** Accept or refuse a justification request. Accepting turns the falta into a justified absence, in the history. */

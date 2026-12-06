@@ -11,7 +11,12 @@ import {
 } from "@/lib/dal/student";
 import { GradesTable, RulesNote, type GradeRow } from "@/components/grades-table";
 import { Card, CardHeader, EmptyState, GradeValue, PageHeader, Pill, ResultPill, Segmented } from "@/components/ui";
-import { EPOCH_LABEL, ordinalYear } from "@/lib/locale";
+import { EPOCH_LABEL, formatDate, formatDateTime, formatKz, ordinalYear } from "@/lib/locale";
+import { getMyResits } from "@/lib/dal/recurso-fees";
+import { RECURSO_FEE_STATE_LABEL, type RecursoFeeState } from "@/lib/recurso-fee";
+import { withdrawFromResitAction } from "@/app/actions/grades";
+import { ActionForm } from "@/components/action-form";
+import type { Tone } from "@/components/ui";
 import { isPassing } from "@/lib/grading";
 
 export const metadata = { title: "Notas" };
@@ -44,6 +49,7 @@ export default async function NotasPage({ searchParams }: PageProps<"/estudante/
       />
       <Segmented items={VIEWS} active={view} />
 
+      {view === "semestre" && <MyResits viewer={viewer} />}
       {view === "semestre" && <CurrentSemester viewer={viewer} rules={rules} period={profile.period} />}
       {view === "historico" && <History viewer={viewer} rules={rules} />}
       {view === "progressao" && <Progress viewer={viewer} durationYears={profile.durationYears} />}
@@ -88,6 +94,69 @@ async function CurrentSemester({
       </Card>
       <RulesNote rules={rules} />
     </>
+  );
+}
+
+const FEE_TONE: Record<RecursoFeeState, Tone> = { paga: "pass", por_pagar: "warn", em_atraso: "fail", anulada: "neutral", isenta: "rio" };
+
+/** The recursos and épocas especiais the student was charged for, while their pauta isn't published: the fee, and withdrawing. */
+async function MyResits({ viewer }: { viewer: V }) {
+  const recursos = await getMyResits(viewer);
+  if (!recursos.length) return null;
+  const epochs = new Set(recursos.map((r) => r.epoch));
+  return (
+    <Card className="mb-4">
+      <CardHeader
+        title={epochs.size > 1 ? "Recurso e época especial" : epochs.has("recurso") ? "Exames de recurso" : "Exames da época especial"}
+        subtitle="Pague a taxa na Tesouraria até à data indicada. Se não for fazer o exame, desista antes de ele começar: sai da pauta e a taxa por pagar é anulada."
+      />
+      <ul className="divide-y divide-line border-t border-line">
+        {recursos.map((r) => (
+          <li key={r.sheetId} className="grid gap-3 px-5 py-4 sm:grid-cols-[1fr_auto] sm:items-center">
+            <div className="min-w-0">
+              <p className="font-medium">{r.discipline}</p>
+              <p className="text-[12px] text-ink-3">
+                {EPOCH_LABEL[r.epoch]} · Turma {r.classCode} · {r.examStart ? `Exame a ${formatDateTime(r.examStart)}` : "Data do exame por marcar"}
+              </p>
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
+                <Pill t={r.withdrawnAt ? "neutral" : FEE_TONE[r.fee.state]}>{RECURSO_FEE_STATE_LABEL[r.fee.state]}</Pill>
+                <span className="tabular">{formatKz(r.fee.amountCents)}</span>
+                <span>
+                  Referência <span className="font-mono text-[12px]">{r.fee.reference}</span>
+                </span>
+                {(r.fee.state === "por_pagar" || r.fee.state === "em_atraso") && <span>Pagar até {formatDate(r.fee.dueDate)}</span>}
+                {r.fee.state === "isenta" && r.fee.exemption && <span>Isenção: {r.fee.exemption}</span>}
+              </p>
+            </div>
+            <div className="text-[13px] sm:max-w-64 sm:text-right">
+              {r.withdrawnAt ? (
+                <p className="text-ink-2">
+                  {r.withdrawnByStaff
+                    ? r.epoch === "especial"
+                      ? "A Secretaria retirou-o(a) da pauta a "
+                      : "A Secretaria registou a sua desistência a "
+                    : "Desistiu a "}
+                  {formatDateTime(r.withdrawnAt)}.
+                </p>
+              ) : r.blocked ? (
+                <p className="text-ink-3">Já não pode desistir: {r.blocked.charAt(0).toLowerCase() + r.blocked.slice(1)}</p>
+              ) : (
+                <ActionForm
+                  action={withdrawFromResitAction.bind(null, r.sheetId)}
+                  submitLabel="Desistir do exame"
+                  pendingLabel="A desistir…"
+                  variant="danger"
+                  confirm={`Desistir do exame da ${EPOCH_LABEL[r.epoch].toLowerCase()} de ${r.discipline}? Sai da pauta; só a Secretaria o(a) pode voltar a admitir.${
+                    r.fee.state === "paga" ? " A taxa já paga não é devolvida." : r.fee.state === "anulada" || r.fee.state === "isenta" ? "" : " A taxa por pagar é anulada."
+                  }`}
+                  footerClassName="sm:justify-end"
+                />
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }
 

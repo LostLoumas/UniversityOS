@@ -20,6 +20,10 @@ export type RosterRow = {
   attendanceRate: number | null;
   /** Below the minimum, but admitted to the exam by the Secretaria. */
   admittedDespiteAbsences?: boolean;
+  /** A resit whose fee the student hasn't paid yet. */
+  feeOwed?: boolean;
+  /** The university requires the fee paid first: only the absence until then. */
+  examLocked?: boolean;
 };
 
 type Draft = { continuous: string; exam: string; examAbsent: boolean };
@@ -140,6 +144,9 @@ export function GradeEntry({
                     </span>
                   )}
                   {r.admittedDespiteAbsences && <span className="block text-[12px] text-rio">Admitido ao exame pela Secretaria, apesar das faltas</span>}
+                  {r.feeOwed && (
+                    <span className="block text-[12px] text-warn">{r.examLocked ? "Taxa por pagar: até pagar, só a falta" : "Taxa por pagar"}</span>
+                  )}
                 </td>
                 <td className="text-right">
                   <GradeInput
@@ -154,7 +161,7 @@ export function GradeEntry({
                   <GradeInput
                     label={`Exame de ${r.name}`}
                     value={r.draft.examAbsent ? "" : r.draft.exam}
-                    disabled={!editable || r.draft.examAbsent || r.excludedForAbsence}
+                    disabled={!editable || r.draft.examAbsent || r.excludedForAbsence || Boolean(r.examLocked)}
                     onChange={(v) => set(r.studentId, { exam: v })}
                     error={!r.draft.examAbsent && (parse(r.draft.exam) === "invalid" || (typeof parse(r.draft.exam) === "number" && !isValidGrade(parse(r.draft.exam) as number, rules)))}
                   />

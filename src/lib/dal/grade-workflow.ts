@@ -4,11 +4,28 @@ import { getDb, schema, type DB } from "@/db";
 import type { Viewer } from "@/lib/auth";
 import { computeFor, EPOCH_RANK, isPassing, isValidGrade, type Epoch, type GradeResult, type GradingRules } from "@/lib/grading";
 import { recordAudit } from "@/lib/audit";
-import { EPOCH_LABEL } from "@/lib/locale";
+import { ESPECIAL_REASONS, parseEspecialAdmission, reasonTally, type EspecialAdmission, type EspecialAdmissionInput } from "@/lib/especial";
+import { EPOCH_LABEL, formatKz } from "@/lib/locale";
+import { RESIT_FEE_NAME } from "@/lib/recurso-fee";
 import { can, canAny } from "@/lib/permissions";
 import { absenceExclusions, admittedDespiteAbsences } from "./attendance";
+import { notifyLostPrecedences, pautaPrecedenceGaps } from "./precedences";
+import { prepareExam, TimetableError, writeExam } from "./timetable";
+import type { Required } from "@/lib/precedences";
 import { resolveScheme, sheetScheme } from "./rules";
 import { courseInScope, isCourseInScope } from "./scope";
+import {
+  chargeResitFees,
+  feeAuditNote,
+  feeNotice,
+  feeRequired,
+  isExempt,
+  owedOn,
+  RecursoFeeError,
+  recursoFeesOf,
+  releaseEspecialFee,
+  resitFeeCentsFor,
+} from "./recurso-fees";
 
 /**
  * Grade publication workflow
@@ -107,6 +124,36 @@ const fmt = (v: number | boolean | null) =>
   v === null ? null : typeof v === "boolean" ? (v ? "sim" : "não") : String(v);
 
 /**
+ * Where the university requires the resit's fee paid first: refuse an exam
+ * grade for these students while theirs is owed (an absence is always allowed).
+ */
+async function assertFeesPaid(db: DB, tenantId: string, sheetId: string, epoch: "recurso" | "especial", studentIds: string[]) {
+  if (!studentIds.length || !(await feeRequired(db, tenantId))) return;
+  const owed = await owedOn(db, sheetId);
+  const unpaid = studentIds.filter((id) => owed.has(id));
+  if (!unpaid.length) return;
+  const names = await db
+    .select({ name: schema.users.fullName })
+    .from(schema.students)
+    .innerJoin(schema.users, eq(schema.users.id, schema.students.userId))
+    .where(inArray(schema.students.id, unpaid))
+    .orderBy(asc(schema.users.fullName));
+  throw new WorkflowError(
+    `A ${RESIT_FEE_NAME[epoch]} ainda não está paga: ${names.map((n) => n.name).join(", ")}. Só se lança o exame depois de pago na Tesouraria; até lá, só a falta.`,
+  );
+}
+
+/** For submission and validation: the students with an exam grade whose fee is owed, when the fee is required. */
+async function assertPautaFeesPaid(db: DB, tenantId: string, sheet: { id: string; epoch: Epoch }) {
+  if (sheet.epoch === "normal") return;
+  const withExam = await db
+    .select({ studentId: grades.studentId })
+    .from(grades)
+    .where(and(eq(grades.gradeSheetId, sheet.id), isNotNull(grades.exam)));
+  await assertFeesPaid(db, tenantId, sheet.id, sheet.epoch, withExam.map((g) => g.studentId));
+}
+
+/**
  * Save grades entered by the lecturer. Changing a value that was already
  * recorded requires a reason, which is kept in the audit log.
  */
@@ -140,6 +187,7 @@ export async function saveGrades(viewer: Viewer, sheetId: string, entries: Grade
     .where(and(eq(grades.tenantId, viewer.tenantId), eq(grades.gradeSheetId, sheetId)));
   const byStudent = new Map(existing.map((g) => [g.studentId, g]));
   const trimmedReason = reason.trim();
+  if (resit) await assertFeesPaid(db, viewer.tenantId, sheetId, sheet.epoch as "recurso" | "especial", entries.filter((e) => !e.examAbsent && e.exam !== null && e.exam !== (byStudent.get(e.studentId)?.exam ?? null)).map((e) => e.studentId));
 
   await db.transaction(async (tx) => {
     for (const e of entries) {
@@ -287,6 +335,7 @@ export async function submitSheet(viewer: Viewer, sheetId: string) {
   if (total < enrolled.size || pending > 0) {
     throw new WorkflowError("Lance as notas de todos os estudantes antes de submeter a pauta.");
   }
+  await assertPautaFeesPaid(db, viewer.tenantId, sheet);
 
   await transition(db, viewer, sheetId, "submissao", {
     status: "submetida",
@@ -336,6 +385,7 @@ export async function validateSheet(viewer: Viewer, sheetId: string) {
   const scheme = await resolveScheme(db, viewer.tenantId, offeringId);
   const { pending } = await recompute(db, viewer.tenantId, sheetId, offeringId, scheme.rules, sheet.epoch);
   if (pending > 0) throw new WorkflowError("A pauta tem notas por lançar.");
+  await assertPautaFeesPaid(db, viewer.tenantId, sheet);
   await transition(db, viewer, sheetId, "validacao", {
     status: "validada",
     validatedBy: viewer.userId,
@@ -405,6 +455,8 @@ export async function publishSheet(viewer: Viewer, sheetId: string) {
       })),
     );
   }
+  // Whoever didn't pass and is already taking what requires this disciplina: the Secretaria decides.
+  await notifyLostPrecedences(db, viewer.tenantId, sheetId);
 }
 
 /* ───────────── Read models for lecturer and reviewer screens ───────────── */
@@ -491,7 +543,14 @@ export async function getSheetDetail(viewer: Viewer, sheetId: string) {
       admittedDespiteAbsences: admitted.has(`${offeringId}:${r.studentId}`),
     };
   });
-  return { sheet, meta, roster: rosterWithAttendance, audit, scheme };
+  // A resit's fee: where each student's stands, and who withdrew (pautas opened without a fee have none).
+  const resitFees = sheet.epoch !== "normal" ? await recursoFeesOf(db, viewer.tenantId, sheetId) : null;
+  // For the Secretaria, while the disciplina is being taken: who is on it without its precedences.
+  const withoutPrecedence =
+    sheet.epoch === "normal" && sheet.status !== "publicada" && !ownsIt
+      ? await pautaPrecedenceGaps(db, viewer.tenantId, offeringId, rosterWithAttendance.map((r) => r.studentId))
+      : new Map<string, Required[]>();
+  return { sheet, meta, roster: rosterWithAttendance, audit, scheme, resitFees, withoutPrecedence };
 }
 
 export async function listLecturerSheets(viewer: Viewer) {
@@ -602,39 +661,91 @@ export async function getResitOptions(viewer: Viewer, sheetId: string) {
   const especialSheet = sheets.find((x) => x.epoch === "especial") ?? null;
   const [onRecurso, onEspecial] = await Promise.all([onSheet(recursoSheet?.id), onSheet(especialSheet?.id)]);
 
+  const [recursoFee, especialFee] = await Promise.all([
+    resitFeeCentsFor(db, viewer.tenantId, offeringId, "recurso"),
+    resitFeeCentsFor(db, viewer.tenantId, offeringId, "especial"),
+  ]);
   const normal = rows.filter((r) => r.epoch === "normal");
+  const notPassed = [...latest.values()].filter((r) => !isPassing(r.result));
+  // An exam of each resit already set in Horários: then opening doesn't ask for one.
+  const exams = await db
+    .select({ epoch: schema.examSessions.epoch, startsAt: schema.examSessions.startsAt })
+    .from(schema.examSessions)
+    .where(and(eq(schema.examSessions.offeringId, offeringId), eq(schema.examSessions.kind, "exame"), inArray(schema.examSessions.epoch, ["recurso", "especial"])))
+    .orderBy(asc(schema.examSessions.startsAt));
+  const examAt = (epoch: "recurso" | "especial") => exams.find((e) => e.epoch === epoch)?.startsAt ?? null;
   return {
+    /** Whether the viewer may set the exam when opening (they keep the timetable). */
+    canSetExam: can(viewer, "horarios.gerir"),
     recurso: {
       sheet: recursoSheet,
       admitted: recursoSheet
         ? normal.filter((r) => onRecurso.has(r.studentId))
         : normal.filter((r) => r.result === "reprovado" || r.result === "faltou"),
+      /** The taxa de recurso each student is charged when it opens (0 = none). */
+      feeCents: recursoFee,
+      examAt: examAt("recurso"),
     },
     especial: {
       sheet: especialSheet,
       admitted: normal.filter((r) => onEspecial.has(r.studentId)).map((r) => latest.get(r.studentId)!),
-      candidates: especialSheet ? [] : [...latest.values()].filter((r) => !isPassing(r.result)),
+      candidates: especialSheet ? [] : notPassed,
+      /** Once opened, and while the docente is still entering it: those not yet passed who aren't on it. */
+      addable: especialSheet && (especialSheet.status === "rascunho" || especialSheet.status === "devolvida") ? notPassed.filter((r) => !onEspecial.has(r.studentId)) : [],
+      /** The fee each student admitted is charged (0 = none). */
+      feeCents: especialFee,
+      examAt: examAt("especial"),
     },
   };
 }
+
+/** Each admission checked; a WorkflowError naming every student whose reason or note is missing or wrong. */
+function checkAdmissions(inputs: EspecialAdmissionInput[], names: Map<string, string>): EspecialAdmission[] {
+  const out: EspecialAdmission[] = [];
+  const problems: string[] = [];
+  for (const input of inputs) {
+    const parsed = parseEspecialAdmission(input);
+    if ("error" in parsed) problems.push(`${names.get(input.studentId) ?? "Estudante"}: ${parsed.error}`);
+    else out.push(parsed.value);
+  }
+  if (problems.length) throw new WorkflowError(`Indique o motivo de cada admissão. ${problems.join(" ")}`);
+  return out;
+}
+
+const reasonLine = (a: EspecialAdmission) => `Motivo: ${ESPECIAL_REASONS[a.reason].label.toLowerCase()}.`;
 
 /**
  * Open the recurso (everyone admitted) or época especial (the students
  * chosen) pauta of a published época normal pauta. The docente is told, and
  * so is each admitted student. Returns the new pauta's id.
  */
-export async function openResitSheet(viewer: Viewer, normalSheetId: string, epoch: "recurso" | "especial", studentIds: string[] = []) {
+export async function openResitSheet(
+  viewer: Viewer,
+  normalSheetId: string,
+  epoch: "recurso" | "especial",
+  chosen: EspecialAdmissionInput[] = [],
+  examInput: ResitExamInput | null = null,
+) {
   if (!can(viewer, "pautas.validar")) throw new WorkflowError("Sem permissão para abrir pautas.");
   const options = await getResitOptions(viewer, normalSheetId);
   if (!options) throw new WorkflowError("A pauta da época normal tem de estar publicada.");
   if (options[epoch].sheet) throw new WorkflowError(`A pauta da ${EPOCH_LABEL[epoch].toLowerCase()} já foi aberta.`);
+  if (examInput) {
+    if (!options.canSetExam) throw new WorkflowError("Sem permissão para marcar exames: abra a pauta sem o exame, e marque-o em Horários quem gere os horários.");
+    if (options[epoch].examAt) throw new WorkflowError(`O exame da ${EPOCH_LABEL[epoch].toLowerCase()} já está marcado em Horários.`);
+  }
   let admitted: ResitCandidate[];
+  let reasons = new Map<string, EspecialAdmission>();
   if (epoch === "recurso") {
     admitted = options.recurso.admitted;
   } else {
-    const chosen = new Set(studentIds);
-    admitted = options.especial.candidates.filter((c) => chosen.has(c.studentId));
-    if (admitted.length !== chosen.size) throw new WorkflowError("Só podem ir à época especial estudantes que ainda não tiveram aprovação.");
+    const ids = new Set(chosen.map((c) => c.studentId));
+    admitted = options.especial.candidates.filter((c) => ids.has(c.studentId));
+    if (admitted.length !== ids.size) throw new WorkflowError("Só podem ir à época especial estudantes que ainda não tiveram aprovação.");
+    if (admitted.length) {
+      const names = new Map(admitted.map((a) => [a.studentId, a.name]));
+      reasons = new Map(checkAdmissions(chosen, names).map((a) => [a.studentId, a]));
+    }
   }
   if (!admitted.length) {
     throw new WorkflowError(epoch === "recurso" ? "Nenhum estudante reprovou ou faltou ao exame: não há recurso." : "Escolha os estudantes admitidos à época especial.");
@@ -651,6 +762,12 @@ export async function openResitSheet(viewer: Viewer, normalSheetId: string, epoc
   );
   const t = await sheetTitle(db, normalSheetId);
   const label = EPOCH_LABEL[epoch].toLowerCase();
+  const now = new Date();
+  // The exam, checked like any in Horários before anything is written; set in the same transaction.
+  const prepared = examInput
+    ? await prepareExam(db, viewer, offeringId, { ...examInput, kind: "exame", epoch }, examInput.invigilators ?? [])
+    : null;
+  if (prepared && prepared.startsAt <= now) throw new TimetableError("Corrija os campos assinalados.", { date: "O exame tem de ser numa data futura." });
 
   const sheetId = await db.transaction(async (tx) => {
     const [created] = await tx
@@ -668,19 +785,43 @@ export async function openResitSheet(viewer: Viewer, normalSheetId: string, epoc
         result: "pendente" as const,
       })),
     );
+    if (reasons.size) {
+      await tx.insert(schema.especialAdmissions).values(
+        [...reasons.values()].map((a) => ({ tenantId: viewer.tenantId, gradeSheetId: created.id, studentId: a.studentId, reason: a.reason, note: a.note, grantedBy: viewer.userId })),
+      );
+    }
+    // Before the fees: their due date follows the exam. The admitted students hear the date with their admission.
+    const scheduled = prepared ? await writeExam(tx, viewer, prepared, null, { tellStudents: false }) : null;
+    const examLine = scheduled ? ` Exame: ${scheduled.when}.` : "";
+    const fees = await chargeResitFees(tx, {
+      tenantId: viewer.tenantId,
+      sheetId: created.id,
+      offeringId,
+      epoch,
+      label: `${t?.name ?? "disciplina"} (${t?.classCode ?? ""})`,
+      students: admitted.map((a) => ({ studentId: a.studentId, number: a.number })),
+      now,
+    });
+    const exemptCount = [...fees.values()].filter(isExempt).length;
     const students = await tx
-      .select({ userId: schema.students.userId })
+      .select({ id: schema.students.id, userId: schema.students.userId })
       .from(schema.students)
       .where(inArray(schema.students.id, admitted.map((a) => a.studentId)));
     await tx.insert(schema.notifications).values([
-      ...students.map((st) => ({
-        tenantId: viewer.tenantId,
-        userId: st.userId,
-        kind: "notas" as const,
-        title: `Admitido(a) à ${label}: ${t?.name ?? "disciplina"}`,
-        body: `Pode fazer o exame da ${label} de ${t?.name ?? "disciplina"}. Consulte a data em Horário.`,
-        href: "/estudante/horario",
-      })),
+      ...students.map((st) => {
+        const why = reasons.get(st.id);
+        const fee = fees.get(st.id);
+        return {
+          tenantId: viewer.tenantId,
+          userId: st.userId,
+          kind: "notas" as const,
+          title: `Admitido(a) à ${label}: ${t?.name ?? "disciplina"}`,
+          body: `Pode fazer o exame da ${label} de ${t?.name ?? "disciplina"}.${why ? ` ${reasonLine(why)}` : ""}${examLine}${
+            fee ? ` ${feeNotice(epoch, fee)}` : scheduled ? "" : " Consulte a data em Horário."
+          }`,
+          href: fee && !isExempt(fee) ? "/estudante/notas" : "/estudante/horario",
+        };
+      }),
       ...(lecturerUserId
         ? [
             {
@@ -688,7 +829,7 @@ export async function openResitSheet(viewer: Viewer, normalSheetId: string, epoc
               userId: lecturerUserId,
               kind: "notas" as const,
               title: `Pauta da ${label} aberta: ${t?.name ?? ""}`,
-              body: `${admitted.length} ${admitted.length === 1 ? "estudante admitido" : "estudantes admitidos"} (turma ${t?.classCode ?? ""}). Lance as notas do exame.`,
+              body: `${admitted.length} ${admitted.length === 1 ? "estudante admitido" : "estudantes admitidos"} (turma ${t?.classCode ?? ""}).${examLine} Lance as notas do exame.`,
               href: `/docente/pautas/${created.id}`,
             },
           ]
@@ -701,12 +842,292 @@ export async function openResitSheet(viewer: Viewer, normalSheetId: string, epoc
         action: "pauta.aberta",
         entityType: "pauta",
         entityId: created.id,
-        summary: `Abriu a pauta da ${label} de ${t?.name ?? ""} (${t?.classCode ?? ""}) com ${admitted.length} ${admitted.length === 1 ? "estudante" : "estudantes"}`,
-        metadata: { epoch, students: admitted.map((a) => a.number) },
+        summary: `Abriu a pauta da ${label} de ${t?.name ?? ""} (${t?.classCode ?? ""}) com ${admitted.length} ${admitted.length === 1 ? "estudante" : "estudantes"}${
+          reasons.size ? ` (${reasonTally([...reasons.values()])})` : ""
+        }${fees.size ? `; ${RESIT_FEE_NAME[epoch]} de ${formatKz(options[epoch].feeCents)} cada${exemptCount ? ` (${exemptCount} ${exemptCount === 1 ? "isento" : "isentos"} no registo)` : ""}` : ""}${
+          scheduled ? `; exame a ${scheduled.when}` : ""
+        }`,
+        metadata: {
+          epoch,
+          students: admitted.map((a) => a.number),
+          ...(fees.size ? { feeCents: options[epoch].feeCents } : {}),
+          ...(reasons.size ? { reasons: Object.fromEntries(admitted.map((a) => [a.number, reasons.get(a.studentId)!.reason])) } : {}),
+        },
       },
       tx,
     );
     return created.id;
   });
   return sheetId;
+}
+
+/** The exam typed when opening a resit: its kind (exame) and época are the pauta's. */
+export type ResitExamInput = { date: string; time: string; duration: string; roomId: string; invigilators?: string[] };
+
+/** The época normal pauta of an época especial (or recurso) pauta's offering. */
+async function normalSheetOf(db: DB, tenantId: string, offeringId: string) {
+  const [row] = await db
+    .select({ id: gradeSheets.id })
+    .from(gradeSheets)
+    .where(and(eq(gradeSheets.tenantId, tenantId), eq(gradeSheets.offeringId, offeringId), eq(gradeSheets.epoch, "normal")));
+  return row?.id ?? null;
+}
+
+/**
+ * For the Secretaria, on an época especial pauta: why each student was
+ * admitted (none for pautas opened before reasons were recorded), and while
+ * the docente is still entering it, who else may be admitted.
+ */
+export async function getEspecialAdmissions(viewer: Viewer, sheetId: string) {
+  if (!canAny(viewer, ["pautas.validar", "pautas.publicar"])) return null;
+  const db = await getDb();
+  const { sheet, offeringId, courseId } = await loadSheet(db, viewer, sheetId);
+  await assertSheetInScope(db, viewer, courseId);
+  if (sheet.epoch !== "especial") return null;
+  const admissions = await db
+    .select({
+      studentId: schema.especialAdmissions.studentId,
+      reason: schema.especialAdmissions.reason,
+      note: schema.especialAdmissions.note,
+      grantedAt: schema.especialAdmissions.grantedAt,
+      grantedBy: schema.users.fullName,
+    })
+    .from(schema.especialAdmissions)
+    .innerJoin(schema.users, eq(schema.users.id, schema.especialAdmissions.grantedBy))
+    .where(
+      and(
+        eq(schema.especialAdmissions.tenantId, viewer.tenantId),
+        eq(schema.especialAdmissions.gradeSheetId, sheetId),
+        isNull(schema.especialAdmissions.removedAt),
+      ),
+    );
+  const remover = sql<string>`(select u.full_name from users u where u.id = ${schema.especialAdmissions.removedBy})`;
+  const removed = await db
+    .select({
+      studentId: schema.especialAdmissions.studentId,
+      name: schema.users.fullName,
+      number: schema.students.studentNumber,
+      removalReason: schema.especialAdmissions.removalReason,
+      removedAt: schema.especialAdmissions.removedAt,
+      removedBy: remover,
+    })
+    .from(schema.especialAdmissions)
+    .innerJoin(schema.students, eq(schema.students.id, schema.especialAdmissions.studentId))
+    .innerJoin(schema.users, eq(schema.users.id, schema.students.userId))
+    .where(
+      and(
+        eq(schema.especialAdmissions.tenantId, viewer.tenantId),
+        eq(schema.especialAdmissions.gradeSheetId, sheetId),
+        isNotNull(schema.especialAdmissions.removedAt),
+      ),
+    )
+    .orderBy(desc(schema.especialAdmissions.removedAt));
+  const open = sheet.status === "rascunho" || sheet.status === "devolvida";
+  const normalId = await normalSheetOf(db, viewer.tenantId, offeringId);
+  const options = normalId && can(viewer, "pautas.validar") ? await getResitOptions(viewer, normalId) : null;
+  const removable = open && can(viewer, "pautas.validar") ? await removableFrom(db, sheetId) : [];
+  return {
+    reasons: new Map(admissions.map((a) => [a.studentId, a])),
+    addable: options?.especial.addable ?? [],
+    /** Who may be taken off: no exam grade ever entered, and never the last one. */
+    removable: removable.length > 1 ? removable.filter((r) => r.untouched) : [],
+    removed: removed.map((r) => ({ ...r, removedAt: r.removedAt! })),
+  };
+}
+
+/** The students on a pauta, and whether their line has never had an exam grade or absence entered. */
+async function removableFrom(db: Pick<DB, "select">, sheetId: string) {
+  return db
+    .select({
+      studentId: grades.studentId,
+      name: schema.users.fullName,
+      number: schema.students.studentNumber,
+      untouched: sql<boolean>`(${grades.exam} is null and not ${grades.examAbsent} and not exists (select 1 from grade_audit_log l where l.grade_id = ${grades.id}))`,
+    })
+    .from(grades)
+    .innerJoin(schema.students, eq(schema.students.id, grades.studentId))
+    .innerJoin(schema.users, eq(schema.users.id, schema.students.userId))
+    .where(eq(grades.gradeSheetId, sheetId))
+    .orderBy(asc(schema.users.fullName));
+}
+
+/**
+ * Take a student off an época especial pauta still being entered, with a
+ * reason: only before any exam grade was entered for them, and never the
+ * last one. The admission stays on record as removed; the student is told
+ * why, the docente that they left. They may be admitted again later.
+ */
+export async function removeFromEspecial(viewer: Viewer, sheetId: string, studentId: string, reason: string) {
+  if (!can(viewer, "pautas.validar")) throw new WorkflowError("Sem permissão para retirar estudantes.");
+  const why = reason.replace(/\s+/g, " ").trim();
+  if (why.length < 5) throw new WorkflowError("Indique o motivo (pelo menos 5 caracteres): o estudante é informado.");
+  if (why.length > 300) throw new WorkflowError("O motivo tem no máximo 300 caracteres.");
+  const db = await getDb();
+  const { sheet, lecturerUserId, courseId } = await loadSheet(db, viewer, sheetId);
+  await assertSheetInScope(db, viewer, courseId);
+  if (sheet.epoch !== "especial") throw new WorkflowError("Só se retiram estudantes de uma pauta da época especial.");
+  const t = await sheetTitle(db, sheetId);
+
+  const who = await db.transaction(async (tx) => {
+    const [locked] = await tx.select({ status: gradeSheets.status }).from(gradeSheets).where(eq(gradeSheets.id, sheetId)).for("update");
+    if (locked.status !== "rascunho" && locked.status !== "devolvida") {
+      throw new WorkflowError("A pauta já foi submetida: só se retiram estudantes enquanto o docente a está a lançar.");
+    }
+    const lines = await removableFrom(tx, sheetId);
+    const line = lines.find((l) => l.studentId === studentId);
+    if (!line) throw new WorkflowError("O estudante não está nesta pauta.");
+    if (!line.untouched) throw new WorkflowError(`O docente já lançou o exame de ${line.name}: já não sai da pauta.`);
+    if (lines.length === 1) throw new WorkflowError(`${line.name} é o único estudante da pauta: não pode ficar vazia.`);
+
+    const released = await releaseEspecialFee(tx, viewer, sheetId, { id: studentId, name: line.name }, why, new Date()).catch((e) => {
+      if (e instanceof RecursoFeeError) throw new WorkflowError(e.message);
+      throw e;
+    });
+    const [grade] = await tx.delete(grades).where(and(eq(grades.gradeSheetId, sheetId), eq(grades.studentId, studentId))).returning({ id: grades.id });
+    if (!grade) throw new WorkflowError("O estudante não está nesta pauta.");
+    const feeLine = !released ? "" : released.fate === "anulada" ? ` A taxa ${released.reference} foi anulada.` : released.fate === "paga" ? ` A taxa ${released.reference}, já paga, não é devolvida: dirija-se à Tesouraria.` : "";
+    await tx
+      .update(schema.especialAdmissions)
+      .set({ removedAt: new Date(), removedBy: viewer.userId, removalReason: why })
+      .where(
+        and(
+          eq(schema.especialAdmissions.gradeSheetId, sheetId),
+          eq(schema.especialAdmissions.studentId, studentId),
+          isNull(schema.especialAdmissions.removedAt),
+        ),
+      );
+    // In the pauta's history, which the docente reads too: who left, not why.
+    await tx.insert(gradeAuditLog).values({
+      tenantId: viewer.tenantId,
+      gradeSheetId: sheetId,
+      action: "remocao",
+      field: "estudante",
+      oldValue: line.number,
+      actorUserId: viewer.userId,
+    });
+    const [student] = await tx.select({ userId: schema.students.userId }).from(schema.students).where(eq(schema.students.id, studentId));
+    await tx.insert(schema.notifications).values([
+      {
+        tenantId: viewer.tenantId,
+        userId: student.userId,
+        kind: "notas" as const,
+        title: `Já não está na época especial: ${t?.name ?? "disciplina"}`,
+        body: `A Secretaria retirou-o(a) da pauta da época especial de ${t?.name ?? "disciplina"}. Motivo: ${why}${feeLine}`,
+        href: "/estudante/horario",
+      },
+      ...(lecturerUserId
+        ? [
+            {
+              tenantId: viewer.tenantId,
+              userId: lecturerUserId,
+              kind: "notas" as const,
+              title: `Um estudante saiu da época especial: ${t?.name ?? ""}`,
+              body: `${line.name} (${line.number}) foi retirado(a) da pauta da época especial (turma ${t?.classCode ?? ""}).`,
+              href: `/docente/pautas/${sheetId}`,
+            },
+          ]
+        : []),
+    ]);
+    await recordAudit(
+      {
+        tenantId: viewer.tenantId,
+        actorUserId: viewer.userId,
+        action: "pauta.especial_retirado",
+        entityType: "pauta",
+        entityId: sheetId,
+        summary: `Retirou ${line.name} (${line.number}) da época especial de ${t?.name ?? ""} (${t?.classCode ?? ""}). Motivo: ${why}${feeLine}`,
+        metadata: { student: line.number },
+      },
+      tx,
+    );
+    return line;
+  });
+  return who;
+}
+
+/**
+ * Admit one more student to an época especial pauta already opened, while
+ * the docente is still entering it, with the reason. The student and the
+ * docente are told.
+ */
+export async function admitToEspecial(viewer: Viewer, sheetId: string, input: EspecialAdmissionInput) {
+  if (!can(viewer, "pautas.validar")) throw new WorkflowError("Sem permissão para admitir estudantes.");
+  const db = await getDb();
+  const { sheet, offeringId, lecturerUserId, courseId } = await loadSheet(db, viewer, sheetId);
+  await assertSheetInScope(db, viewer, courseId);
+  if (sheet.epoch !== "especial") throw new WorkflowError("Só se admitem estudantes numa pauta da época especial.");
+  if (sheet.status !== "rascunho" && sheet.status !== "devolvida") {
+    throw new WorkflowError("A pauta já foi submetida: só se admitem estudantes enquanto o docente a está a lançar.");
+  }
+  const normalId = await normalSheetOf(db, viewer.tenantId, offeringId);
+  const options = normalId ? await getResitOptions(viewer, normalId) : null;
+  const candidate = options?.especial.addable.find((c) => c.studentId === input.studentId);
+  if (!candidate) throw new WorkflowError("Só podem ir à época especial estudantes que ainda não tiveram aprovação e que ainda não estão na pauta.");
+  const [admission] = checkAdmissions([input], new Map([[candidate.studentId, candidate.name]]));
+  const [normalLine] = await db
+    .select({ continuous: grades.continuous })
+    .from(grades)
+    .where(and(eq(grades.gradeSheetId, normalId!), eq(grades.studentId, candidate.studentId)));
+  const t = await sheetTitle(db, sheetId);
+
+  await db.transaction(async (tx) => {
+    const [locked] = await tx.select({ status: gradeSheets.status }).from(gradeSheets).where(eq(gradeSheets.id, sheetId)).for("update");
+    if (locked.status !== "rascunho" && locked.status !== "devolvida") throw new WorkflowError("A pauta já foi submetida entretanto.");
+    const [line] = await tx
+      .insert(grades)
+      .values({ tenantId: viewer.tenantId, gradeSheetId: sheetId, studentId: candidate.studentId, continuous: normalLine?.continuous ?? null, result: "pendente" })
+      .onConflictDoNothing()
+      .returning({ id: grades.id });
+    if (!line) throw new WorkflowError(`${candidate.name} já está na pauta.`);
+    await tx.insert(schema.especialAdmissions).values({ tenantId: viewer.tenantId, gradeSheetId: sheetId, ...admission, grantedBy: viewer.userId });
+    const fee = (
+      await chargeResitFees(tx, {
+        tenantId: viewer.tenantId,
+        sheetId,
+        offeringId,
+        epoch: "especial",
+        label: `${t?.name ?? "disciplina"} (${t?.classCode ?? ""})`,
+        students: [{ studentId: candidate.studentId, number: candidate.number }],
+        now: new Date(),
+      })
+    ).get(candidate.studentId);
+    const [student] = await tx.select({ userId: schema.students.userId }).from(schema.students).where(eq(schema.students.id, candidate.studentId));
+    await tx.insert(schema.notifications).values([
+      {
+        tenantId: viewer.tenantId,
+        userId: student.userId,
+        kind: "notas" as const,
+        title: `Admitido(a) à época especial: ${t?.name ?? "disciplina"}`,
+        body: `Pode fazer o exame da época especial de ${t?.name ?? "disciplina"}. ${reasonLine(admission)} ${fee ? feeNotice("especial", fee) : "Consulte a data em Horário."}`,
+        href: fee && !isExempt(fee) ? "/estudante/notas" : "/estudante/horario",
+      },
+      ...(lecturerUserId
+        ? [
+            {
+              tenantId: viewer.tenantId,
+              userId: lecturerUserId,
+              kind: "notas" as const,
+              title: `Mais um estudante na época especial: ${t?.name ?? ""}`,
+              body: `${candidate.name} (${candidate.number}) foi admitido(a) à pauta da época especial (turma ${t?.classCode ?? ""}). Lance a nota do exame.`,
+              href: `/docente/pautas/${sheetId}`,
+            },
+          ]
+        : []),
+    ]);
+    await recordAudit(
+      {
+        tenantId: viewer.tenantId,
+        actorUserId: viewer.userId,
+        action: "pauta.especial_admitido",
+        entityType: "pauta",
+        entityId: sheetId,
+        summary: `Admitiu ${candidate.name} (${candidate.number}) à época especial de ${t?.name ?? ""} (${t?.classCode ?? ""}): ${ESPECIAL_REASONS[admission.reason].label.toLowerCase()}${
+          feeAuditNote(fee)
+        }`,
+        metadata: { student: candidate.number, reason: admission.reason },
+      },
+      tx,
+    );
+  });
+  return candidate;
 }

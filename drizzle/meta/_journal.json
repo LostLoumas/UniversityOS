@@ -183,6 +183,62 @@
       "when": 1796488335838,
       "tag": "0025_document_types",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796497503621,
+      "tag": "0026_justification_files",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796502101988,
+      "tag": "0027_especial_admissions",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796502955640,
+      "tag": "0028_especial_removal",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796506068111,
+      "tag": "0029_recurso_fees",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796508182087,
+      "tag": "0030_resit_fees",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796511271675,
+      "tag": "0031_resit_fee_exemptions",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796513879552,
+      "tag": "0032_discipline_precedences",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796518691227,
+      "tag": "0033_precedence_waivers",
+      "breakpoints": true
     }
   ]
 }

@@ -48,6 +48,7 @@ export default async function TimetablePage({ searchParams }: PageProps<"/academ
   const back = `/academico/horarios?semestre=${semester?.id ?? ""}${data ? `&turma=${data.group.id}` : ""}`;
   const feito = typeof params.feito === "string" ? DONE[params.feito] : undefined;
   const choques = feito && typeof params.choques === "string" ? Number.parseInt(params.choques, 10) || 0 : 0;
+  const taxas = feito && typeof params.taxas === "string" ? Number.parseInt(params.taxas, 10) || 0 : 0;
 
   return (
     <>
@@ -93,6 +94,13 @@ export default async function TimetablePage({ searchParams }: PageProps<"/academ
         {feito && (
           <p role="status" className="rise mb-4 rounded-[14px] border border-pass/20 bg-pass-soft px-4 py-3 text-[14px] font-medium text-pass">
             {feito}
+            {taxas > 0 && (
+              <>
+                {" "}
+                {taxas === 1 ? "Uma taxa de exame por pagar mudou de prazo" : `${taxas} taxas de exame por pagar mudaram de prazo`} com a prova, e os estudantes
+                foram avisados.
+              </>
+            )}
           </p>
         )}
         {choques > 0 && (

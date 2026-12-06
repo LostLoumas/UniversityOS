@@ -10,6 +10,7 @@ const FILTERS: { key: StudentFilter; label: string }[] = [
   { key: "todos", label: "Todos" },
   { key: "por_activar", label: "Por activar" },
   { key: "por_renovar", label: "Por renovar" },
+  { key: "sem_precedencia", label: "Sem precedência" },
   { key: "inactivos", label: "Suspensos e anulados" },
 ];
 
@@ -17,6 +18,7 @@ const EMPTY: Record<StudentFilter, string> = {
   todos: "Ainda sem estudantes",
   por_activar: "Todas as contas estão activas",
   por_renovar: "Todas as matrículas estão renovadas",
+  sem_precedencia: "Ninguém está inscrito sem as precedências",
   inactivos: "Nenhuma matrícula suspensa, anulada ou concluída",
 };
 

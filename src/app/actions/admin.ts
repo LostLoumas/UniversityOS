@@ -159,6 +159,12 @@ export async function saveInstitutionAction(_: FormState, form: FormData): Promi
       },
       studentsPerInvigilator: Number(str(form, "studentsPerInvigilator") || "NaN"),
       maxOwedToProgress: Number(str(form, "maxOwedToProgress") || "NaN"),
+      maxOwedCreditsToProgress: Number(str(form, "maxOwedCreditsToProgress") || "NaN"),
+      progressionBy: str(form, "progressionBy"),
+      recursoFee: str(form, "recursoFee"),
+      especialFee: str(form, "especialFee"),
+      resitFeeRequired: form.get("resitFeeRequired") === "on",
+      fullPaymentKinds: form.getAll("fullPaymentKinds").map(String),
       bankAccounts: Array.from({ length: MAX_BANK_ACCOUNTS }, (_, i) => ({
         bank: str(form, `bank_${i}`),
         iban: str(form, `iban_${i}`),

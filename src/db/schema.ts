@@ -15,6 +15,7 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   date,
   foreignKey,
   integer,
@@ -33,6 +34,8 @@ import {
 } from "drizzle-orm/pg-core";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
+/** Raw bytes (bytea): PGlite and node-postgres both hand back a Uint8Array (a Buffer is one). */
+const bytes = customType<{ data: Uint8Array; driverData: Uint8Array }>({ dataType: () => "bytea" });
 const createdAt = () =>
   timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const tenantId = () =>
@@ -165,6 +168,18 @@ export type InstitutionSettings = {
   studentsPerInvigilator?: number;
   /** Disciplinas em atraso a student may carry and still move up a year at renewal. Missing = 2. */
   maxOwedToProgress?: number;
+  /** Credits of the disciplinas em atraso a student may carry and still move up (src/lib/progression.ts). Missing = 12. */
+  maxOwedCreditsToProgress?: number;
+  /** What the suggested year counts: disciplinas em atraso, their credits, or both limits at once. Missing = disciplinas. */
+  progressionBy?: "disciplinas" | "creditos" | "ambos";
+  /** Taxa de exame de recurso per disciplina, in cêntimos (src/lib/recurso-fee.ts), charged when the recurso pauta opens. Missing or 0 = none. A course's fee plan may set its own. */
+  recursoFeeCents?: number;
+  /** The same for the época especial, charged on admission. Missing or 0 = none. */
+  especialFeeCents?: number;
+  /** Only students who have paid (or been let off) the fee may have an exam grade entered; the others only an absence. Missing = false. */
+  resitFeeRequired?: boolean;
+  /** Kinds of charge taken only in full, never in part (src/lib/finance.ts). Missing or empty = any part is accepted. */
+  fullPaymentKinds?: ("propina" | "matricula" | "inscricao" | "emolumento" | "multa")[];
   /** Where students pay by transfer, deposit or Multicaixa Express (src/lib/bank.ts). Missing or empty = ask at the Tesouraria. */
   bankAccounts?: { bank: string; iban: string; holder: string }[];
 };
@@ -332,6 +347,61 @@ export const disciplines = pgTable(
   (t) => [uniqueIndex("disciplines_tenant_code_uq").on(t.tenantId, t.code)],
 );
 
+/**
+ * Precedência: a disciplina a student may only take once another of the same
+ * course, earlier in the plano curricular, is passed (or still being taken).
+ */
+export const disciplinePrecedences = pgTable(
+  "discipline_precedences",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    disciplineId: uuid("discipline_id")
+      .notNull()
+      .references(() => disciplines.id, { onDelete: "cascade" }),
+    requiresId: uuid("requires_id")
+      .notNull()
+      .references(() => disciplines.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("discipline_precedences_uq").on(t.disciplineId, t.requiresId),
+    index("discipline_precedences_requires_idx").on(t.requiresId),
+    check("discipline_precedences_self_chk", sql`${t.disciplineId} <> ${t.requiresId}`),
+  ],
+);
+
+/**
+ * A student let into a disciplina without its precedências, by the
+ * Secretaria with a reason (dispensa de precedência): an equivalence from a
+ * transfer, a decision of the direcção. Holds for that disciplina until revoked.
+ */
+export const precedenceWaivers = pgTable(
+  "precedence_waivers",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    disciplineId: uuid("discipline_id")
+      .notNull()
+      .references(() => disciplines.id, { onDelete: "cascade" }),
+    reason: text("reason").notNull(),
+    grantedBy: uuid("granted_by")
+      .notNull()
+      .references(() => users.id),
+    grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
+    revokedBy: uuid("revoked_by").references(() => users.id),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("precedence_waivers_active_uq").on(t.studentId, t.disciplineId).where(sql`${t.revokedAt} is null`),
+    index("precedence_waivers_tenant_idx").on(t.tenantId, t.studentId),
+    check("precedence_waivers_reason_chk", sql`length(trim(${t.reason})) >= 5`),
+  ],
+);
+
 /** Turma: a cohort of students of one course, year and regime. */
 export const classGroups = pgTable(
   "class_groups",
@@ -415,10 +485,18 @@ export const students = pgTable(
     admissionYear: smallint("admission_year").notNull(),
     registeredBy: uuid("registered_by").references(() => users.id),
     registeredAt: timestamp("registered_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Exempt from the resit fees (recurso, época especial): why, who said so and when. Null = pays them. */
+    resitFeeExemption: text("resit_fee_exemption"),
+    resitFeeExemptBy: uuid("resit_fee_exempt_by").references(() => users.id),
+    resitFeeExemptAt: timestamp("resit_fee_exempt_at", { withTimezone: true }),
   },
   (t) => [
     uniqueIndex("students_tenant_number_uq").on(t.tenantId, t.studentNumber),
     uniqueIndex("students_user_uq").on(t.userId),
+    check(
+      "students_resit_exemption_chk",
+      sql`(${t.resitFeeExemption} is null) = (${t.resitFeeExemptBy} is null) and (${t.resitFeeExemption} is null) = (${t.resitFeeExemptAt} is null) and coalesce(char_length(${t.resitFeeExemption}) between 5 and 300, true)`,
+    ),
   ],
 );
 
@@ -582,7 +660,7 @@ export const gradeAuditLog = pgTable(
     gradeId: uuid("grade_id").references(() => grades.id),
     action: text("action")
       .$type<
-        "lancamento" | "alteracao" | "submissao" | "validacao" | "publicacao" | "devolucao"
+        "lancamento" | "alteracao" | "submissao" | "validacao" | "publicacao" | "devolucao" | "transferencia" | "remocao" | "desistencia" | "readmissao"
       >()
       .notNull(),
     field: text("field"),
@@ -595,6 +673,99 @@ export const gradeAuditLog = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("grade_audit_sheet_idx").on(t.tenantId, t.gradeSheetId)],
+);
+
+/**
+ * Why each student sits the época especial (`src/lib/especial.ts`), recorded
+ * by the Secretaria when admitting them to that pauta. Pautas opened before
+ * reasons were recorded have none.
+ */
+export const especialAdmissions = pgTable(
+  "especial_admissions",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    gradeSheetId: uuid("grade_sheet_id")
+      .notNull()
+      .references(() => gradeSheets.id),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    reason: text("reason")
+      .$type<"trabalhador_estudante" | "finalista" | "doenca" | "maternidade" | "estatuto" | "outro">()
+      .notNull(),
+    note: text("note"),
+    grantedBy: uuid("granted_by")
+      .notNull()
+      .references(() => users.id),
+    grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Taken off the pauta by the Secretaria before any exam grade, with why; the row stays as the record. */
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    removedBy: uuid("removed_by").references(() => users.id),
+    removalReason: text("removal_reason"),
+  },
+  (t) => [
+    // One standing admission per student and pauta; a student taken off may be admitted again.
+    uniqueIndex("especial_admissions_sheet_student_uq").on(t.gradeSheetId, t.studentId).where(sql`${t.removedAt} is null`),
+    check(
+      "especial_admissions_removal_chk",
+      sql`(${t.removedAt} is null and ${t.removedBy} is null and ${t.removalReason} is null) or (${t.removedAt} is not null and ${t.removedBy} is not null and char_length(${t.removalReason}) between 5 and 300)`,
+    ),
+    index("especial_admissions_tenant_student_idx").on(t.tenantId, t.studentId),
+    check("especial_admissions_reason_chk", sql`${t.reason} in ('trabalhador_estudante', 'finalista', 'doenca', 'maternidade', 'estatuto', 'outro')`),
+    check(
+      "especial_admissions_note_chk",
+      sql`(${t.note} is null or char_length(${t.note}) between 1 and 300) and (${t.reason} not in ('estatuto', 'outro') or coalesce(char_length(${t.note}), 0) >= 5)`,
+    ),
+  ],
+);
+
+/**
+ * The exam fee of each student on a recurso or época especial pauta: the
+ * charge made when they were admitted (src/lib/recurso-fee.ts). A student who
+ * withdraws (or is withdrawn by the Secretaria, with a reason) before the exam
+ * leaves the pauta; the row stays, with who and when, as the record (the unpaid
+ * charge is cancelled). Someone admitted again gets a new row, reusing a fee
+ * already paid. Pautas opened without a fee have none.
+ */
+export const recursoFees = pgTable(
+  "recurso_fees",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    gradeSheetId: uuid("grade_sheet_id")
+      .notNull()
+      .references(() => gradeSheets.id),
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id),
+    withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+    withdrawnBy: uuid("withdrawn_by").references(() => users.id),
+    /** Why, when the Secretaria withdrew the student (null when the student did it). */
+    withdrawalReason: text("withdrawal_reason"),
+    /** Waived by the Secretaria for this admission (the charge cancelled): when, by whom, why. */
+    exemptedAt: timestamp("exempted_at", { withTimezone: true }),
+    exemptedBy: uuid("exempted_by").references(() => users.id),
+    exemptionReason: text("exemption_reason"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("recurso_fees_sheet_student_uq").on(t.gradeSheetId, t.studentId).where(sql`${t.withdrawnAt} is null`),
+    uniqueIndex("recurso_fees_invoice_uq").on(t.invoiceId).where(sql`${t.withdrawnAt} is null`),
+    index("recurso_fees_tenant_student_idx").on(t.tenantId, t.studentId),
+    check("recurso_fees_withdrawal_chk", sql`(${t.withdrawnAt} is null) = (${t.withdrawnBy} is null)`),
+    check(
+      "recurso_fees_reason_chk",
+      sql`${t.withdrawalReason} is null or (${t.withdrawnAt} is not null and char_length(${t.withdrawalReason}) between 5 and 300)`,
+    ),
+    check(
+      "recurso_fees_exemption_chk",
+      sql`(${t.exemptedAt} is null) = (${t.exemptedBy} is null) and (${t.exemptedAt} is null) = (${t.exemptionReason} is null) and coalesce(char_length(${t.exemptionReason}) between 5 and 300, true)`,
+    ),
+  ],
 );
 
 export const examSessions = pgTable(
@@ -887,6 +1058,36 @@ export const absenceJustifications = pgTable(
   ],
 );
 
+/**
+ * A document the student attached to a justification request (atestado,
+ * declaração), kept in the database with the request. Seen only by the
+ * student and the staff who decide justifications; fixed once decided.
+ */
+export const justificationFiles = pgTable(
+  "justification_files",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    justificationId: uuid("justification_id")
+      .notNull()
+      .references(() => absenceJustifications.id),
+    fileName: text("file_name").notNull(),
+    mimeType: text("mime_type").$type<"application/pdf" | "image/jpeg" | "image/png">().notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    sha256: text("sha256").notNull(),
+    content: bytes("content").notNull(),
+    uploadedBy: uuid("uploaded_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("justification_files_request_idx").on(t.tenantId, t.justificationId),
+    check("justification_files_type_chk", sql`${t.mimeType} in ('application/pdf', 'image/jpeg', 'image/png')`),
+    check("justification_files_size_chk", sql`${t.sizeBytes} between 1 and 4194304 and octet_length(${t.content}) = ${t.sizeBytes}`),
+  ],
+);
+
 /** Attendance warnings already sent: each level once per student and discipline. */
 export const attendanceAlerts = pgTable(
   "attendance_alerts",
@@ -1171,9 +1372,18 @@ export const feePlans = pgTable(
     instalments: smallint("instalments").notNull().default(10),
     /** Day of the month each propina is due. */
     dueDay: smallint("due_day").notNull().default(10),
+    /** This course's taxa de recurso and época especial fee for the year, in cêntimos; null = the university's (Definições). */
+    recursoFeeCents: bigint("recurso_fee_cents", { mode: "number" }),
+    especialFeeCents: bigint("especial_fee_cents", { mode: "number" }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("fee_plans_course_year_uq").on(t.tenantId, t.courseId, t.academicYearId)],
+  (t) => [
+    uniqueIndex("fee_plans_course_year_uq").on(t.tenantId, t.courseId, t.academicYearId),
+    check(
+      "fee_plans_resit_fees_chk",
+      sql`coalesce(${t.recursoFeeCents}, 0) between 0 and 100000000 and coalesce(${t.especialFeeCents}, 0) between 0 and 100000000`,
+    ),
+  ],
 );
 
 /** One-time codes a new user exchanges for a password. Only a hash is stored. */

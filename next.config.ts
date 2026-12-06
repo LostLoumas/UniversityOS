@@ -33,7 +33,15 @@ export const SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
-  headers: async () => [{ source: "/:path*", headers: SECURITY_HEADERS }],
+  // Justification documents carry their own headers (src/app/ficheiros/justificacoes/[id]/route.ts).
+  headers: async () => [
+    { source: "/", headers: SECURITY_HEADERS },
+    { source: "/:path((?!ficheiros/).*)", headers: SECURITY_HEADERS },
+  ],
+  experimental: {
+    // Forms are small, except a justification request with its documents: up to 8 MB of files (src/lib/uploads.ts) plus the form.
+    serverActions: { bodySizeLimit: "9mb" },
+  },
   cacheComponents: true,
   partialPrefetching: true,
   // PGlite ships WebAssembly + data files that must be loaded from node_modules.

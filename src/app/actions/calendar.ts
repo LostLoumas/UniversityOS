@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requirePermission, requireRole } from "@/lib/auth";
-import { addBreak, CalendarError, cancelLesson, removeBreak, restoreLesson } from "@/lib/dal/calendar";
+import { addBreak, addNationalHolidays, CalendarError, cancelLesson, removeBreak, restoreLesson } from "@/lib/dal/calendar";
 import type { FormState } from "@/lib/form-state";
 
 const str = (form: FormData, k: string) => String(form.get(k) ?? "").trim();
@@ -42,6 +42,25 @@ export async function addBreakAction(_: FormState, form: FormData): Promise<Form
     return fail(e);
   }
   done(CALENDAR, "dia-marcado");
+}
+
+/** The national holidays ticked on the calendar page, for one academic year. */
+export async function addHolidaysAction(yearId: string, _: FormState, form: FormData): Promise<FormState> {
+  const viewer = await requirePermission("horarios.gerir");
+  let added: number;
+  try {
+    ({ added } = await addNationalHolidays(
+      viewer,
+      yearId,
+      form.getAll("date").map((d) => String(d)),
+    ));
+  } catch (e) {
+    return fail(e);
+  }
+  revalidatePath("/academico", "layout");
+  revalidatePath("/estudante", "layout");
+  revalidatePath("/docente", "layout");
+  redirect(`${CALENDAR}?ano=${yearId}&feito=feriados&n=${added}`);
 }
 
 export async function removeBreakAction(breakId: string): Promise<FormState> {
